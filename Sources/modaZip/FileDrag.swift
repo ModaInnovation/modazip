@@ -34,12 +34,12 @@ struct ExportPlan: Sendable {
 
 // Finder 可能逐个或并发请求文件承诺。整批只读取一次，在所有选中内容验证通过后才发布。
 actor ExportWriter {
-    private let zip: ZipFile
+    private let zip: ArchiveFile
     private let selection: Set<String>
     private var pending: Set<String>
     private var stage: Staging?
 
-    init(zip: ZipFile, plan: ExportPlan) {
+    init(zip: ArchiveFile, plan: ExportPlan) {
         self.zip = zip
         selection = plan.selection
         pending = Set(plan.items.values.map(\.path))
@@ -76,7 +76,7 @@ final class FileDrag {
     private var jobs = [UUID: Task<Void, Never>]()
     private var cancelled = false
 
-    init(zip: ZipFile, workspace: Workspace, rows: [Member], indexes: IndexSet) {
+    init(zip: ArchiveFile, workspace: Workspace, rows: [Member], indexes: IndexSet) {
         self.workspace = workspace
         document = workspace.document
         plan = ExportPlan(rows: rows, indexes: indexes)

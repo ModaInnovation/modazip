@@ -70,7 +70,7 @@ struct PackagePlan: Sendable {
 
     var included: [Source] { sources.filter(includes) }
 
-    func write(to destination: URL) throws -> ZipFile {
+    func write(to destination: URL) throws -> ArchiveFile {
         let files = included
         guard !files.isEmpty else { throw ZipError.invalid }
         let members = try staged(at: destination) { payload in
@@ -83,12 +83,12 @@ struct PackagePlan: Sendable {
                 try source.append(to: archive)
             }
             guard chmod(payload.path, 0o600) == 0 else { throw ZipError.destination }
-            let verified = try ZipFile(payload).members
+            let verified = try ArchiveFile(payload).members
             guard verified.count == files.count, zip(verified, files).allSatisfy({
                 $0.path == $1.path && $0.directory == $1.directory && $0.size == $1.size
             }) else { throw ZipError.invalid }
             return verified
         }
-        return ZipFile(url: destination, members: members)
+        return ArchiveFile(url: destination, members: members)
     }
 }

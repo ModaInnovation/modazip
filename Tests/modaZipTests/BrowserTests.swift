@@ -5,7 +5,7 @@ import ZIPFoundation
 
 private struct BrowserFixture {
     let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    let zip: ZipFile
+    let zip: ArchiveFile
     let first = "项目/文档/样本.txt"
     let second = "项目/其它/样本.txt"
     let nested = "项目/文档/子目录/字节.bin"
@@ -22,7 +22,7 @@ private struct BrowserFixture {
             let data = path == nested ? bytes : Data(path.utf8)
             try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count)) { _, _ in data }
         }
-        zip = try ZipFile(url)
+        zip = try ArchiveFile(url)
     }
 
     func plan(_ names: Set<String>) -> ExportPlan {

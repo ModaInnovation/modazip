@@ -1,0 +1,178 @@
+import CArchive
+import Foundation
+import ZIPFoundation
+
+enum ArchiveFormat: String, CaseIterable {
+    case zip, sevenZip = "7z", rar
+
+    static func isVolume(_ url: URL) -> Bool {
+        let suffix = url.pathExtension.lowercased()
+        if suffix.wholeMatch(of: /[rz][0-9]{2,3}/) != nil { return true }
+        return suffix.wholeMatch(of: /[0-9]{3,}/) != nil
+            && Self(rawValue: url.deletingPathExtension().pathExtension.lowercased()) != nil
+    }
+
+    static func shouldOpen(_ url: URL) -> Bool {
+        !url.hasDirectoryPath && (Self(rawValue: url.pathExtension.lowercased()) != nil || isVolume(url))
+    }
+}
+
+// pread 不改变 libarchive 使用的文件偏移。读取前后比对同一个描述符的身份和修改时间。
+struct ArchiveInput {
+    let file: FileHandle
+    let info: stat
+
+    init(_ url: URL) throws {
+        let fd = open(url.path, O_NONBLOCK | O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else { throw ZipError.changed }
+        file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var current = stat()
+        guard fstat(fd, &current) == 0, current.st_mode & S_IFMT == S_IFREG else { throw ZipError.invalid }
+        guard current.st_size <= Paths.maxBytes else { throw ZipError.limit }
+        info = current
+    }
+
+    func bytes(at offset: Int64, count: Int) throws -> Data {
+        guard offset >= 0, count > 0, count <= info.st_size - offset else { throw ZipError.invalid }
+        var data = Data(count: count)
+        let length = data.withUnsafeMutableBytes { pread(file.fileDescriptor, $0.baseAddress, count, offset) }
+        guard length == count else { throw ZipError.changed }
+        return data
+    }
+
+    func verify(_ original: stat) throws {
+        var current = stat()
+        guard fstat(file.fileDescriptor, &current) == 0,
+              current.st_dev == original.st_dev, current.st_ino == original.st_ino,
+              current.st_size == original.st_size,
+              current.st_ctimespec.tv_sec == original.st_ctimespec.tv_sec,
+              current.st_ctimespec.tv_nsec == original.st_ctimespec.tv_nsec else { throw ZipError.changed }
+    }
+}
+
+struct NativeArchive: Sendable {
+    private enum Kind { case sevenZip, rar4, rar5 }
+    private let kind: Kind
+    private let url: URL
+    private let original: stat
+
+    init?(_ url: URL) throws {
+        let input = try ArchiveInput(url)
+        let prefix = try input.bytes(at: 0, count: min(32, Int(input.info.st_size)))
+        if prefix.starts(with: [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
+            guard prefix.count == 32, prefix.dword(16) == 0, prefix.dword(24) == 0,
+                  32 + Int64(prefix.dword(12)) + Int64(prefix.dword(20)) <= input.info.st_size else {
+                throw ZipError.invalid
+            }
+            kind = .sevenZip
+        } else if prefix.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1a, 7, 1, 0]) {
+            kind = .rar5
+        } else if prefix.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0]) {
+            kind = .rar4
+        } else if prefix.starts(with: [0x50, 0x4b]) || url.pathExtension.lowercased() == "zip" {
+            return nil
+        } else {
+            throw ZipError.unsupported
+        }
+        self.url = url
+        original = input.info
+    }
+
+    func read(visit: MemberVisitor) throws -> [Member] {
+        try Task.checkCancellation()
+        let input = try ArchiveInput(url)
+        try input.verify(original)
+        let expected: RARIndex?
+        switch kind {
+        case .sevenZip: expected = nil
+        case .rar4: expected = try input.checkRAR4()
+        case .rar5: expected = try input.checkRAR5()
+        }
+
+        // libarchive 按当前线程的字符集转换文件名。仅在本次同步读取期间使用 UTF-8。
+        guard let locale = newlocale(LC_CTYPE_MASK, "en_US.UTF-8", nil) else { throw ZipError.invalid }
+        defer { freelocale(locale) }
+        guard let previous = uselocale(locale) else { throw ZipError.invalid }
+        defer { uselocale(previous) }
+
+        guard let reader = archive_read_new() else { throw ZipError.invalid }
+        defer { archive_read_free(reader) }
+        let support = switch kind {
+        case .sevenZip: archive_read_support_format_7zip(reader)
+        case .rar4: archive_read_support_format_rar(reader)
+        case .rar5: archive_read_support_format_rar5(reader)
+        }
+        guard support == ARCHIVE_OK else { throw ZipError.unsupported }
+        try check(archive_read_open_fd(reader, input.file.fileDescriptor, 65536), reader)
+        var catalog = ArchiveCatalog()
+        while true {
+            try Task.checkCancellation()
+            var entry: OpaquePointer?
+            let status = archive_read_next_header(reader, &entry)
+            if status == ARCHIVE_EOF { break }
+            try check(status, reader)
+            guard let entry else { throw ZipError.invalid }
+            guard archive_entry_is_encrypted(entry) == 0 else { throw ZipError.encrypted }
+            guard let raw = archive_entry_pathname_utf8(entry), let name = String(validatingCString: raw) else {
+                throw ZipError.invalid
+            }
+            let type = archive_entry_filetype(entry)
+            let directory = type == S_IFDIR
+            guard directory || type == S_IFREG, archive_entry_symlink(entry) == nil,
+                  archive_entry_hardlink(entry) == nil else { throw ZipError.unsafePath(name) }
+            guard archive_entry_size_is_set(entry) != 0 else { throw ZipError.invalid }
+            let position = catalog.members.count
+            if let expected, position >= expected.checksums.count { throw ZipError.invalid }
+            let member = try catalog.add(name, directory: directory, size: archive_entry_size(entry),
+                                         crc: expected?.checksums[position])
+            // 即使系统读取器与块头对目录的判定不一致，也不能交付缺少校验值的 RAR 文件。
+            guard kind == .sevenZip || directory || member.crc != nil else { throw ZipError.invalid }
+            var consumed = false
+            try visit(member) { consume in
+                consumed = true
+                try readData(reader, member: member, consume: consume)
+            }
+            // 固实 RAR5 跳过条目也要解码。分块推进，让大文件中途可以响应取消。
+            if expected?.solid == true && !consumed && !directory {
+                try readData(reader, member: member) { _ in }
+            }
+        }
+        try Task.checkCancellation()
+        if let expected, catalog.members.count != expected.checksums.count { throw ZipError.invalid }
+        try input.verify(original)
+        return catalog.members
+    }
+
+    private func check(_ status: Int32, _ reader: OpaquePointer) throws {
+        if archive_read_has_encrypted_entries(reader) > 0 { throw ZipError.encrypted }
+        guard status == ARCHIVE_OK else { throw ZipError.invalid }
+    }
+
+    private func readData(_ reader: OpaquePointer, member: Member, consume: (Data) throws -> Void) throws {
+        var total: Int64 = 0
+        var crc: UInt32 = 0
+        var emptyBlocks = 0
+        while true {
+            try Task.checkCancellation()
+            var buffer: UnsafeRawPointer?
+            var size = 0
+            var offset: Int64 = 0
+            let status = archive_read_data_block(reader, &buffer, &size, &offset)
+            if status == ARCHIVE_EOF { break }
+            try check(status, reader)
+            // RAR5 可能在第一个有效块前返回空块。限制连续无进展的次数。
+            if size == 0 {
+                emptyBlocks += 1
+                guard emptyBlocks <= 64 else { throw ZipError.invalid }
+                continue
+            }
+            emptyBlocks = 0
+            guard let buffer, size > 0, offset == total, size <= member.size - total else { throw ZipError.invalid }
+            let data = Data(bytes: buffer, count: size)
+            if member.crc != nil { crc = data.crc32(checksum: crc) }
+            try consume(data)
+            total += Int64(size)
+        }
+        guard total == member.size, member.crc == nil || member.crc == crc else { throw ZipError.invalid }
+    }
+}
