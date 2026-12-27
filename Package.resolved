@@ -1,5 +1,5 @@
 {
-  "originHash" : "5c9e8a85ac50550d1234099f35b96289f11be8c8d5bc9875815ff3f440288b6f",
+  "originHash" : "3c58a7be9c854903c8911f99e6b4d1e858ed5d118ac9f88dec4c0b944703e719",
   "pins" : [
     {
       "identity" : "modakit",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "8823b77415582a788495601eb1782d6392b28e83",
         "version" : "0.6.2"
+      }
+    },
+    {
+      "identity" : "ziparchive",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ZipArchive/ZipArchive.git",
+      "state" : {
+        "revision" : "df35718ea19a94e015b91dc4881dee028ce4cdba",
+        "version" : "2.6.0"
       }
     },
     {

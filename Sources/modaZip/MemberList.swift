@@ -68,20 +68,6 @@ private final class MemberTable: NSTableView, NSTableViewDataSource, NSTableView
 
     required init?(coder: NSCoder) { nil }
 
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        let center = NotificationCenter.default
-        center.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
-        if let newWindow {
-            center.addObserver(self, selector: #selector(browserWillClose(_:)),
-                               name: NSWindow.willCloseNotification, object: newWindow)
-        }
-        super.viewWillMove(toWindow: newWindow)
-    }
-
-    @objc private func browserWillClose(_ notification: Notification) {
-        workspace.stopBrowserWork()
-    }
-
     func update(_ members: [Member], selection: Binding<Set<String>>, locale: Locale) {
         self.selection = selection
         tableColumns[0].title = tr("相对路径", "Relative path")

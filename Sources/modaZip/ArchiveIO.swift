@@ -5,6 +5,7 @@ import ZIPFoundation
 enum ZipError: LocalizedError, Equatable {
     case unsafePath(String), limit, changed, invalid, destination, ignore
     case encrypted, multipart, unsupported, legacySolid, missingRARChecksum, redirection
+    case passwordRequired, wrongPassword, passwordFormat, filesRequired
 
     var errorDescription: String? {
         switch self {
@@ -15,9 +16,18 @@ enum ZipError: LocalizedError, Equatable {
         case .changed:
             tr("文件已更改或无法读取，请重新选择。", "A file changed or is unreadable. Select it again.")
         case .invalid:
-            tr("压缩包损坏、加密或压缩方式不受支持。", "Damaged, encrypted or unsupported archive.")
+            tr("压缩包损坏或压缩方式不受支持。", "Damaged archive or unsupported compression method.")
         case .encrypted:
-            tr("此压缩包需要密码，暂不支持加密压缩包。", "This archive requires a password. Encrypted archives are not supported yet.")
+            tr("暂不支持此加密方式。请选择使用同一密码的 WinZip AES-256 压缩包。",
+               "Unsupported encryption. Choose a WinZip AES-256 archive with a single password.")
+        case .passwordRequired:
+            tr("请输入 ZIP 密码。", "Enter the ZIP password.")
+        case .wrongPassword:
+            tr("密码错误或文件已损坏，请重试。", "Incorrect password or damaged file. Try again.")
+        case .passwordFormat:
+            tr("请输入 1 至 128 个 UTF-8 字节的密码，不能包含空字符。", "Use 1–128 UTF-8 bytes without null characters.")
+        case .filesRequired:
+            tr("请至少选择一个文件进行加密。", "Select at least one file to encrypt.")
         case .multipart:
             tr("暂不支持分卷压缩包，请选择完整的单卷文件。", "Split archives are not supported. Choose a complete single-volume archive.")
         case .unsupported:
@@ -166,27 +176,37 @@ struct ArchiveCatalog {
 }
 
 struct ArchiveFile: Sendable {
-    let url: URL
+    private(set) var url: URL
     let members: [Member]
-    private let native: NativeArchive?
+    private var native: NativeArchive?
+    let password: ZIPPassword?
 
-    init(url: URL, members: [Member]) {
-        self.url = url
-        self.members = members
-        native = nil
+    mutating func published(at destination: URL) throws {
+        try native?.published(at: destination)
+        url = destination
     }
 
-    init(_ url: URL) throws {
+    init(_ url: URL, password: ZIPPassword? = nil, verifyAll: Bool = false) throws {
         self.url = url
         if ArchiveFormat.isVolume(url) { throw ZipError.multipart }
         let reader = try NativeArchive(url)
+        if reader?.usesAES == true {
+            guard password != nil else { throw ZipError.passwordRequired }
+        } else if password != nil {
+            throw ZipError.changed
+        }
         native = reader
-        members = try Self.read(url, native: reader) { _, _ in }
+        self.password = password
+        let probe = reader?.passwordProbe
+        members = try Self.read(url, native: reader, password: password) { member, read in
+            if !member.directory && (verifyAll || member.path == probe) {
+                try read { _ in }
+            }
+        }
     }
 
     // ZIPFoundation 在加密或损坏的条目处可能结束迭代。核对末尾目录记录，避免展示残缺清单。
-    private static func centralDirectory(_ url: URL) throws -> (count: Int, file: FileHandle) {
-        let input = try ArchiveInput(url)
+    static func centralDirectory(_ input: ArchiveInput) throws -> (count: Int, file: FileHandle) {
         let file = input.file
         let length = UInt64(input.info.st_size)
         let tailSize = 65535 + 22 + 76
@@ -243,9 +263,10 @@ struct ArchiveFile: Sendable {
         return utf8 ?? entry.path
     }
 
-    private static func read(_ url: URL, native: NativeArchive?, visit: MemberVisitor) throws -> [Member] {
-        if let native { return try native.read(visit: visit) }
-        let records = try centralDirectory(url)
+    private static func read(_ url: URL, native: NativeArchive?, password: ZIPPassword?,
+                             visit: MemberVisitor) throws -> [Member] {
+        if let native { return try native.read(password: password, visit: visit) }
+        let records = try centralDirectory(ArchiveInput(url))
         defer { try? records.file.close() }
         let archive = try Archive(url: url, accessMode: .read)
         var catalog = ArchiveCatalog()
@@ -278,7 +299,7 @@ struct ArchiveFile: Sendable {
         let stage = try Staging(beside: destination)
         var matched = false
         var index = 0
-        let updated = try Self.read(url, native: native) { member, read in
+        let updated = try Self.read(url, native: native, password: password) { member, read in
             guard index < members.count, members[index] == member else { throw ZipError.changed }
             index += 1
             guard exactFile ? selection.contains(member.path) : member.isSelected(by: selection) else { return }

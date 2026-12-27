@@ -42,9 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let tasks = model.stopBrowserWork() + [model.job].compactMap { $0 }
+        let tasks = model.closeDocument()
         guard !tasks.isEmpty else { return .terminateNow }
-        model.job?.cancel()
         Task {
             for task in tasks { await task.value }
             sender.reply(toApplicationShouldTerminate: true)
@@ -66,7 +65,9 @@ final class Workspace {
     @ObservationIgnored weak var drag: FileDrag?
     var job: Task<Void, Never>?
     var document = UUID()
-    var archive: BrowserIndex?
+    var archive: BrowserIndex? {
+        didSet { oldValue?.zip.password?.clear() }
+    }
     var plan: PackagePlan?
     var result: URL?
     var issue: String?
@@ -91,13 +92,37 @@ final class Workspace {
         return tasks
     }
 
+    @discardableResult
+    func closeDocument(window: NSWindow? = nil) -> [Task<Void, Never>] {
+        let tasks = stopBrowserWork() + [job].compactMap { $0 }
+        job?.cancel()
+        if let window {
+            // Finder 打开文件时，SwiftUI 会在同一事件中关闭并重开原窗口。
+            // 立即取消读写，确认窗口已关闭后再丢弃会话，以便用户取消解锁。
+            Task { @MainActor in
+                if !window.isVisible && !window.isMiniaturized { clearSession() }
+            }
+        } else {
+            clearSession()
+        }
+        return tasks
+    }
+
+    private func clearSession() {
+        if archive?.zip.password != nil {
+            archive = nil
+            document = UUID()
+        }
+    }
+
     func report(_ error: Error) {
         if error is CancellationError { return }
         issue = (error as? ZipError)?.errorDescription ?? tr("无法完成操作，请检查文件格式、权限和可用空间。",
                                                             "Check the file format, permissions and available space.")
     }
 
-    private func run<T: Sendable>(_ operation: @escaping @Sendable () throws -> T, finish: @escaping (T) -> Void) {
+    private func run<T: Sendable>(_ operation: @escaping @MainActor (FileWorker) async throws -> T,
+                                  finish: @escaping (T) -> Void) {
         guard job == nil else { return }
         stopBrowserWork()
         result = nil
@@ -105,7 +130,9 @@ final class Workspace {
         job = Task {
             defer { job = nil }
             do {
-                finish(try await worker.perform(operation))
+                let value = try await operation(worker)
+                try Task.checkCancellation()
+                finish(value)
             } catch {
                 report(error)
             }
@@ -135,7 +162,7 @@ final class Workspace {
     }
 
     func review(_ urls: [URL]) {
-        run({ try PackagePlan(urls) }) { plan in
+        run({ worker in try await worker.perform { try PackagePlan(urls) } }) { plan in
             self.document = UUID()
             self.archive = nil
             self.plan = plan
@@ -143,7 +170,21 @@ final class Workspace {
     }
 
     func open(_ url: URL) {
-        run({ try BrowserIndex(ArchiveFile(url)) }) { self.show($0) }
+        run({ worker in
+            var password: ZIPPassword?
+            while true {
+                try Task.checkCancellation()
+                do {
+                    return try await worker.perform { [password] in
+                        try BrowserIndex(ArchiveFile(url, password: password))
+                    }
+                } catch let error as ZipError where error == .passwordRequired || error == .wrongPassword {
+                    try Task.checkCancellation()
+                    password?.clear()
+                    password = try ZIPPassword.request(for: url, creating: false, retry: error == .wrongPassword)
+                }
+            }
+        }) { self.show($0) }
     }
 
     private func show(_ archive: BrowserIndex) {
@@ -162,7 +203,10 @@ final class Workspace {
             panel.directoryURL = parent
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        run({ try BrowserIndex(plan.write(to: url)) }) { index in
+        run({ worker in
+            let password = plan.encrypt ? try ZIPPassword.request(for: url, creating: true) : nil
+            return try await worker.perform { try BrowserIndex(plan.write(to: url, password: password)) }
+        }) { index in
             self.show(index)
             self.result = url
         }
@@ -179,7 +223,7 @@ final class Workspace {
         panel.prompt = tr("解压", "Extract")
         guard panel.runModal() == .OK, let parent = panel.url else { return }
         let target = parent.appendingPathComponent(name)
-        run({ try zip.extract(paths, to: target) }) { self.result = target }
+        run({ worker in try await worker.perform { try zip.extract(paths, to: target) } }) { self.result = target }
     }
 }
 
@@ -194,7 +238,7 @@ private struct WorkspaceView: View {
                 Button(tr("新建 ZIP…", "New ZIP…"), systemImage: "plus") { model.choose(create: true) }
                 Spacer()
                 if let archive = model.archive {
-                    Label(archive.zip.url.lastPathComponent, systemImage: "doc.zipper")
+                    Label(archive.zip.url.lastPathComponent, systemImage: archive.zip.password == nil ? "doc.zipper" : "lock.fill")
                         .lineLimit(1).truncationMode(.middle).help(archive.zip.url.path)
                 }
                 SettingsLink { Image(systemName: "gearshape") }.help(tr("设置", "Settings"))
@@ -244,8 +288,33 @@ private struct WorkspaceView: View {
             .disabled(model.job != nil)
         }
         .background(ModaTheme.canvas).tint(ModaTheme.accent)
-        .onDisappear { model.stopBrowserWork() }
+        .background(WorkspaceWindow(model: model))
         .dropDestination(for: URL.self) { urls, _ in model.receive(urls) }
+    }
+}
+
+private struct WorkspaceWindow: NSViewRepresentable {
+    let model: Workspace
+
+    func makeNSView(context: Context) -> Observer { Observer() }
+    func updateNSView(_ view: Observer, context: Context) { view.model = model }
+
+    final class Observer: NSView {
+        weak var model: Workspace?
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
+            if let newWindow {
+                center.addObserver(self, selector: #selector(windowWillClose),
+                                   name: NSWindow.willCloseNotification, object: newWindow)
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        @objc private func windowWillClose(_ notification: Notification) {
+            model?.closeDocument(window: notification.object as? NSWindow)
+        }
     }
 }
 

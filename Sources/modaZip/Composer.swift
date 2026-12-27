@@ -24,8 +24,8 @@ struct Composer: View {
                     ForEach(Preset.allCases, id: \.self) { preset in Text(preset.title).tag(preset) }
                 }.pickerStyle(.radioGroup).labelsHidden()
                 option(tr("保留敏感文件", "Keep sensitive files"), value: $plan.keepSensitive)
-                Text(tr("按文件名识别 .env、证书和私钥等。保留时优先于排除规则。ZIP 未加密。",
-                        "Matches names such as .env, certificates and keys. Keeping them overrides exclusions. ZIP is unencrypted."))
+                Text(tr("按文件名识别 .env、证书和私钥等。保留时优先于排除规则。",
+                        "Matches names such as .env, certificates and keys. Keeping them overrides exclusions."))
                     .font(ModaTypography.caption).foregroundStyle(.secondary)
                 Divider()
                 Text(tr("排除", "Exclude")).font(ModaTypography.sectionTitle)
@@ -82,6 +82,16 @@ struct Composer: View {
                         Text(reason(source)).foregroundStyle(source.sensitive ? ModaTheme.warning : ModaTheme.quiet)
                     }.width(140)
                 }
+                HStack(spacing: 12) {
+                    Toggle(tr("加密 ZIP", "Encrypt ZIP"), isOn: $plan.encrypt)
+                        .toggleStyle(ModaSwitchStyle())
+                        .accessibilityLabel(tr("加密 ZIP", "Encrypt ZIP"))
+                    Text(plan.encrypt ? tr("AES-256 加密文件内容，文件名仍可见。",
+                                           "AES-256 protects contents. File names remain visible.")
+                                      : tr("文件内容未加密。", "File contents are unencrypted."))
+                        .font(ModaTypography.caption).foregroundStyle(.secondary)
+                    Spacer()
+                }.padding(.horizontal, 14).padding(.top, 10)
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(tr("包含 \(files.count) 项，排除 \(plan.sources.count - files.count) 项",
@@ -92,7 +102,7 @@ struct Composer: View {
                         }
                     }
                     Spacer()
-                    Button(tr("创建 ZIP…", "Create ZIP…"), systemImage: "doc.zipper") { save(plan) }
+                    Button(tr("创建 ZIP…", "Create ZIP…"), systemImage: plan.encrypt ? "lock.fill" : "doc.zipper") { save(plan) }
                         .buttonStyle(ActionStyle(prominent: true)).disabled(files.isEmpty)
                         .keyboardShortcut(.return, modifiers: .command)
                 }.padding(14)

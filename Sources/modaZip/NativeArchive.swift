@@ -51,10 +51,15 @@ struct ArchiveInput {
 }
 
 struct NativeArchive: Sendable {
-    private enum Kind { case sevenZip, rar4, rar5 }
+    private enum Kind { case sevenZip, rar4, rar5, aesZIP }
     private let kind: Kind
-    private let url: URL
-    private let original: stat
+    private var url: URL
+    private var original: stat
+    private var records = [ZIPRecord]()
+    var usesAES: Bool { kind == .aesZIP }
+    var passwordProbe: String? {
+        records.lazy.filter { !$0.directory }.min { $0.size < $1.size }?.name
+    }
 
     init?(_ url: URL) throws {
         let input = try ArchiveInput(url)
@@ -70,21 +75,35 @@ struct NativeArchive: Sendable {
         } else if prefix.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0]) {
             kind = .rar4
         } else if prefix.starts(with: [0x50, 0x4b]) || url.pathExtension.lowercased() == "zip" {
-            return nil
+            guard let encrypted = try input.encryptedRecords() else { return nil }
+            records = encrypted
+            kind = .aesZIP
         } else {
             throw ZipError.unsupported
         }
         self.url = url
         original = input.info
+        try input.verify(original)
     }
 
-    func read(visit: MemberVisitor) throws -> [Member] {
+    // 同卷发布会改变 ctime。只接受刚刚验证过的同一个文件。
+    mutating func published(at destination: URL) throws {
+        let current = try ArchiveInput(destination).info
+        guard current.st_dev == original.st_dev, current.st_ino == original.st_ino,
+              current.st_size == original.st_size,
+              current.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec,
+              current.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec else { throw ZipError.changed }
+        original = current
+        url = destination
+    }
+
+    func read(password: ZIPPassword? = nil, visit: MemberVisitor) throws -> [Member] {
         try Task.checkCancellation()
         let input = try ArchiveInput(url)
         try input.verify(original)
         let expected: RARIndex?
         switch kind {
-        case .sevenZip: expected = nil
+        case .sevenZip, .aesZIP: expected = nil
         case .rar4: expected = try input.checkRAR4()
         case .rar5: expected = try input.checkRAR5()
         }
@@ -101,8 +120,14 @@ struct NativeArchive: Sendable {
         case .sevenZip: archive_read_support_format_7zip(reader)
         case .rar4: archive_read_support_format_rar(reader)
         case .rar5: archive_read_support_format_rar5(reader)
+        case .aesZIP: archive_read_support_format_zip_seekable(reader)
         }
         guard support == ARCHIVE_OK else { throw ZipError.unsupported }
+        if usesAES {
+            guard let password else { throw ZipError.passwordRequired }
+            try check(archive_read_set_format_option(reader, "zip", "mac-ext", nil), reader)
+            try check(password.withCString { archive_read_add_passphrase(reader, $0) }, reader)
+        }
         try check(archive_read_open_fd(reader, input.file.fileDescriptor, 65536), reader)
         var catalog = ArchiveCatalog()
         while true {
@@ -112,7 +137,8 @@ struct NativeArchive: Sendable {
             if status == ARCHIVE_EOF { break }
             try check(status, reader)
             guard let entry else { throw ZipError.invalid }
-            guard archive_entry_is_encrypted(entry) == 0 else { throw ZipError.encrypted }
+            let encrypted = archive_entry_is_encrypted(entry) != 0
+            if encrypted && !usesAES { throw ZipError.encrypted }
             guard let raw = archive_entry_pathname_utf8(entry), let name = String(validatingCString: raw) else {
                 throw ZipError.invalid
             }
@@ -123,10 +149,16 @@ struct NativeArchive: Sendable {
             guard archive_entry_size_is_set(entry) != 0 else { throw ZipError.invalid }
             let position = catalog.members.count
             if let expected, position >= expected.checksums.count { throw ZipError.invalid }
-            let member = try catalog.add(name, directory: directory, size: archive_entry_size(entry),
-                                         crc: expected?.checksums[position])
-            // 即使系统读取器与块头对目录的判定不一致，也不能交付缺少校验值的 RAR 文件。
-            guard kind == .sevenZip || directory || member.crc != nil else { throw ZipError.invalid }
+            var crc = expected?.checksums[position]
+            if usesAES {
+                guard position < records.count else { throw ZipError.invalid }
+                let record = records[position]
+                guard record.name == name, record.directory == directory, encrypted != directory,
+                      record.size == archive_entry_size(entry) else { throw ZipError.invalid }
+                crc = record.crc
+            }
+            guard expected == nil || directory || crc != nil else { throw ZipError.invalid }
+            let member = try catalog.add(name, directory: directory, size: archive_entry_size(entry), crc: crc)
             var consumed = false
             try visit(member) { consume in
                 consumed = true
@@ -139,12 +171,15 @@ struct NativeArchive: Sendable {
         }
         try Task.checkCancellation()
         if let expected, catalog.members.count != expected.checksums.count { throw ZipError.invalid }
+        if usesAES, catalog.members.count != records.count { throw ZipError.invalid }
         try input.verify(original)
         return catalog.members
     }
 
     private func check(_ status: Int32, _ reader: OpaquePointer) throws {
-        if archive_read_has_encrypted_entries(reader) > 0 { throw ZipError.encrypted }
+        if !usesAES && archive_read_has_encrypted_entries(reader) > 0 { throw ZipError.encrypted }
+        if usesAES, status != ARCHIVE_OK, let reason = archive_error_string(reader),
+           String(cString: reason).contains("Incorrect passphrase") { throw ZipError.wrongPassword }
         guard status == ARCHIVE_OK else { throw ZipError.invalid }
     }
 
