@@ -42,43 +42,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let work = model.job else { return .terminateNow }
-        work.cancel()
+        let tasks = model.stopBrowserWork() + [model.job].compactMap { $0 }
+        guard !tasks.isEmpty else { return .terminateNow }
+        model.job?.cancel()
         Task {
-            await work.value
+            for task in tasks { await task.value }
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
 }
 
-private actor FileWorker {
+actor FileWorker {
     func perform<T: Sendable>(_ operation: @Sendable () throws -> T) rethrows -> T { try operation() }
 }
 
 @Observable @MainActor
 final class Workspace {
-    private let worker = FileWorker()
+    let worker = FileWorker()
+    @ObservationIgnored private var browserTasks = [UUID: Task<Void, Never>]()
+    @ObservationIgnored var closePreview: (() -> Void)?
+    var exporting = false
+    @ObservationIgnored weak var drag: FileDrag?
     var job: Task<Void, Never>?
     var document = UUID()
-    var archive: ZipFile?
+    var archive: BrowserIndex?
     var plan: PackagePlan?
     var result: URL?
     var issue: String?
 
+    @discardableResult
+    func track(_ action: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        let id = UUID()
+        let task = Task {
+            await action()
+            browserTasks[id] = nil
+        }
+        browserTasks[id] = task
+        return task
+    }
+
+    @discardableResult
+    func stopBrowserWork() -> [Task<Void, Never>] {
+        closePreview?()
+        drag?.cancel()
+        let tasks = Array(browserTasks.values)
+        for task in tasks { task.cancel() }
+        return tasks
+    }
+
+    func report(_ error: Error) {
+        if error is CancellationError { return }
+        issue = (error as? ZipError)?.errorDescription ?? tr("无法完成操作，请检查文件格式、权限和可用空间。",
+                                                            "Check the file format, permissions and available space.")
+    }
+
     private func run<T: Sendable>(_ operation: @escaping @Sendable () throws -> T, finish: @escaping (T) -> Void) {
         guard job == nil else { return }
+        stopBrowserWork()
         result = nil
         issue = nil
         job = Task {
             defer { job = nil }
             do {
                 finish(try await worker.perform(operation))
-            } catch is CancellationError {
-                return
             } catch {
-                issue = (error as? ZipError)?.errorDescription ?? tr("无法完成操作，请检查文件格式、权限和可用空间。",
-                                                                    "Check the file format, permissions and available space.")
+                report(error)
             }
         }
     }
@@ -112,10 +141,10 @@ final class Workspace {
     }
 
     func open(_ url: URL) {
-        run({ try ZipFile(url) }) { self.show($0) }
+        run({ try BrowserIndex(ZipFile(url)) }) { self.show($0) }
     }
 
-    private func show(_ archive: ZipFile) {
+    private func show(_ archive: BrowserIndex) {
         document = UUID()
         plan = nil
         self.archive = archive
@@ -131,8 +160,8 @@ final class Workspace {
             panel.directoryURL = parent
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        run({ try plan.write(to: url) }) { zip in
-            self.show(zip)
+        run({ try BrowserIndex(plan.write(to: url)) }) { index in
+            self.show(index)
             self.result = url
         }
     }
@@ -163,8 +192,8 @@ private struct WorkspaceView: View {
                 Button(tr("新建 ZIP…", "New ZIP…"), systemImage: "plus") { model.choose(create: true) }
                 Spacer()
                 if let archive = model.archive {
-                    Label(archive.url.lastPathComponent, systemImage: "doc.zipper")
-                        .lineLimit(1).truncationMode(.middle).help(archive.url.path)
+                    Label(archive.zip.url.lastPathComponent, systemImage: "doc.zipper")
+                        .lineLimit(1).truncationMode(.middle).help(archive.zip.url.path)
                 }
                 SettingsLink { Image(systemName: "gearshape") }.help(tr("设置", "Settings"))
             }
@@ -177,6 +206,13 @@ private struct WorkspaceView: View {
                     Spacer()
                     Button(tr("取消", "Cancel")) { task.cancel() }
                 }.padding(12)
+            } else if model.exporting {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(tr("正在导出…", "Exporting…"))
+                    Spacer()
+                    Button(tr("取消", "Cancel")) { model.drag?.cancel() }
+                }.padding(12)
             } else if let error = model.issue {
                 ModaInlineBanner(tone: .error, message: error, onDismiss: { model.issue = nil }).padding(12)
             } else if let output = model.result {
@@ -186,8 +222,8 @@ private struct WorkspaceView: View {
                                  onDismiss: { model.result = nil }).padding(12)
             }
             Group {
-                if let zip = model.archive {
-                    Browser(zip: zip) { model.extract(zip, paths: $0) }
+                if let index = model.archive {
+                    Browser(index: index, workspace: model)
                 } else if let plan = model.plan {
                     Composer(plan: plan, save: model.save)
                 } else {
@@ -204,6 +240,7 @@ private struct WorkspaceView: View {
             .disabled(model.job != nil)
         }
         .background(ModaTheme.canvas).tint(ModaTheme.accent)
+        .onDisappear { model.stopBrowserWork() }
         .dropDestination(for: URL.self) { urls, _ in model.receive(urls) }
     }
 }
