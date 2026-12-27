@@ -58,14 +58,29 @@ func physicalParent(of url: URL) throws -> URL {
     return URL(fileURLWithFileSystemRepresentation: path, isDirectory: true, relativeTo: nil)
 }
 
+// 旧版和当前版本共用此布局。只隔离暂存内容，不清理其他会话或用户留下的文件。
+enum Staging {
+    static let prefix = ".modaZip-"
+    static let payload = "payload"
+
+    static func isDirectoryName(_ name: String) -> Bool {
+        name.hasPrefix(prefix) && UUID(uuidString: String(name.dropFirst(prefix.count))) != nil
+    }
+
+    static func containsPayload(_ url: URL) -> Bool {
+        let parts = url.pathComponents
+        return zip(parts, parts.dropFirst()).contains { isDirectoryName($0) && $1 == payload }
+    }
+}
+
 // 同卷暂存，成功后一次性提交。即使目标在处理期间出现，也不能覆盖。
 func staged<T>(at destination: URL, write: (URL) throws -> T) throws -> T {
     let manager = FileManager.default
     let parent = try physicalParent(of: destination)
-    let scratch = parent.appendingPathComponent(".modaZip-\(UUID())")
+    let scratch = parent.appendingPathComponent(Staging.prefix + UUID().uuidString)
     guard mkdir(scratch.path, 0o700) == 0 else { throw ZipError.destination }
     defer { try? manager.removeItem(at: scratch) }
-    let payload = scratch.appendingPathComponent("payload")
+    let payload = scratch.appendingPathComponent(Staging.payload)
     let result = try write(payload)
     try Task.checkCancellation()
     let target = parent.appendingPathComponent(destination.lastPathComponent)
@@ -79,6 +94,16 @@ struct Member: Identifiable, Equatable, Sendable {
     let size: Int64
     let crc: UInt32
     var id: String { path }
+}
+
+private extension Data {
+    func word(_ offset: Int) -> Int {
+        Int(self[offset]) | Int(self[offset + 1]) << 8
+    }
+
+    func dword(_ offset: Int) -> UInt32 {
+        UInt32(word(offset)) | UInt32(word(offset + 2)) << 16
+    }
 }
 
 struct ZipFile: Sendable {
@@ -96,39 +121,80 @@ struct ZipFile: Sendable {
     }
 
     // ZIPFoundation 在加密或损坏的条目处可能结束迭代。核对末尾目录记录，避免展示残缺清单。
-    private static func entryCount(_ url: URL) throws -> Int {
+    private static func centralDirectory(_ url: URL) throws -> (count: Int, file: FileHandle) {
         let fd = open(url.path, O_NONBLOCK | O_RDONLY | O_NOFOLLOW)
         guard fd >= 0 else { throw ZipError.invalid }
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? file.close() }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw ZipError.invalid }
         let length = try file.seekToEnd()
         guard length <= Paths.maxBytes else { throw ZipError.limit }
-        try file.seek(toOffset: length - min(length, 65535 + 22))
-        let bytes = try file.read(upToCount: 65535 + 22) ?? Data()
+        let tailSize = 65535 + 22 + 76
+        try file.seek(toOffset: length - min(length, UInt64(tailSize)))
+        let bytes = try file.read(upToCount: tailSize) ?? Data()
         guard let start = bytes.range(of: Data([0x50, 0x4b, 5, 6]), options: .backwards)?.lowerBound,
               start + 22 <= bytes.count else { throw ZipError.invalid }
-        func number(_ offset: Int) -> Int {
-            Int(bytes[start + offset]) | Int(bytes[start + offset + 1]) << 8
+        let count = bytes.word(start + 10)
+        guard start + 22 + bytes.word(start + 20) == bytes.count, bytes.dword(start + 4) == 0,
+              bytes.word(start + 8) == count else { throw ZipError.invalid }
+        guard count <= Paths.maxCount else { throw ZipError.limit }
+        var offset = bytes.dword(start + 16)
+        // 与库识别的 ZIP64 末尾记录和定位器对齐。2 GiB 限额内偏移高位应为零。
+        if start >= 76, bytes.dword(start - 76) == 0x06064b50, bytes.dword(start - 20) == 0x07064b50 {
+            guard bytes.dword(start - 24) == 0 else { throw ZipError.invalid }
+            offset = bytes.dword(start - 28)
         }
-        guard start + 22 + number(20) == bytes.count, number(4) == 0, number(6) == 0,
-              number(8) == number(10) else { throw ZipError.invalid }
-        guard number(10) <= Paths.maxCount else { throw ZipError.limit }
-        return number(10)
+        try file.seek(toOffset: UInt64(offset))
+        return (count, file)
+    }
+
+    // ZIPFoundation 没有公开中央目录的 Unicode 路径扩展字段，按相同顺序逐项核对。
+    private static func path(for entry: Entry, in file: FileHandle) throws -> String {
+        guard let header = try file.read(upToCount: 46), header.count == 46,
+              header.dword(0) == 0x02014b50 else { throw ZipError.invalid }
+        let nameLength = header.word(28)
+        let end = nameLength + header.word(30)
+        let length = end + header.word(32)
+        guard nameLength > 0, let body = try file.read(upToCount: length), body.count == length else {
+            throw ZipError.invalid
+        }
+        let name = body.prefix(nameLength)
+        guard entry.path(using: .isoLatin1).data(using: .isoLatin1) == name else { throw ZipError.changed }
+        let utf8 = String(validating: name, as: UTF8.self)
+        if header.word(8) & 0x0800 != 0 {
+            guard let utf8 else { throw ZipError.invalid }
+            return utf8
+        }
+        let nameCRC = name.crc32(checksum: 0)
+        var offset = nameLength
+        while offset + 4 <= end {
+            let tag = body.word(offset)
+            let size = body.word(offset + 2)
+            offset += 4
+            guard offset + size <= end else { throw ZipError.invalid }
+            if tag == 0x7075, size > 5, body[offset] == 1, body.dword(offset + 1) == nameCRC,
+               let unicode = String(validating: body[(offset + 5)..<(offset + size)], as: UTF8.self) {
+                return unicode
+            }
+            offset += size
+        }
+        // 系统 ditto 和 zip 可能写入没有编码标志的 UTF-8，旧编码仍由库回退到 CP437。
+        return utf8 ?? entry.path
     }
 
     private static func read(_ url: URL, visit: (Archive, Entry, Member) throws -> Void) throws -> [Member] {
-        let count = try entryCount(url)
+        let records = try centralDirectory(url)
+        defer { try? records.file.close() }
         let archive = try Archive(url: url, accessMode: .read)
         var paths = Paths()
         var result = [Member]()
         var remaining = Paths.maxBytes
         for entry in archive {
             try Task.checkCancellation()
-            guard entry.type != .symlink else { throw ZipError.unsafePath(entry.path) }
+            let name = try path(for: entry, in: records.file)
+            guard entry.type != .symlink else { throw ZipError.unsafePath(name) }
             let directory = entry.type == .directory
-            let path = entry.path.hasSuffix("/") ? String(entry.path.dropLast()) : entry.path
+            let path = directory && name.hasSuffix("/") ? String(name.dropLast()) : name
             try paths.add(path, directory: directory)
             guard entry.uncompressedSize <= remaining, entry.compressedSize <= Paths.maxBytes else { throw ZipError.limit }
             guard !directory || entry.uncompressedSize == 0 else { throw ZipError.invalid }
@@ -137,7 +203,7 @@ struct ZipFile: Sendable {
             result.append(member)
             try visit(archive, entry, member)
         }
-        guard result.count == count else { throw ZipError.invalid }
+        guard result.count == records.count else { throw ZipError.invalid }
         return result
     }
 
