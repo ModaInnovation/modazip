@@ -92,7 +92,7 @@ func roundTrip(_ preset: Preset) throws {
                 try archive.addEntry(with: name, type: name == "link" ? .symlink : .file,
                                      uncompressedSize: Int64(1)) { _, _ in Data([65]) }
             }
-            #expect(throws: ZipError.self) { try ZipFile(url) }
+            #expect(throws: ZipError.self) { try ArchiveFile(url) }
         }
     }
 }
@@ -104,7 +104,7 @@ func roundTrip(_ preset: Preset) throws {
         for name in ["first", "second"] {
             try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(4)) { _, _ in Data([0, 17, 99, 255]) }
         }
-        let index = try ZipFile(url)
+        let index = try ArchiveFile(url)
         var bytes = try Data(contentsOf: url)
         let range = try #require(bytes.range(of: Data([0, 17, 99, 255]), options: .backwards))
         bytes[range.lowerBound] = 1
@@ -172,7 +172,7 @@ func systemZipPaths(_ tool: String) throws {
         try process.run()
         process.waitUntilExit()
         try #require(process.terminationStatus == 0)
-        let zip = try ZipFile(base.appendingPathComponent("demo.zip"))
+        let zip = try ArchiveFile(base.appendingPathComponent("demo.zip"))
         let matches = zip.members.filter { $0.path.hasPrefix("资料/") && $0.path.localizedStandardContains("证书") }
         #expect(matches.map(\.path) == ["资料/中文证书.crt"])
         #expect(zip.members.contains { $0.path == "资料/Café📦.txt" })
@@ -254,16 +254,16 @@ func systemZipPaths(_ tool: String) throws {
             try data.write(to: url)
         }
         try write("资料/原名.txt", checksum: crc)
-        let zip = try ZipFile(url)
+        let zip = try ArchiveFile(url)
         #expect(zip.members.first?.path == "资料/原名.txt")
         let output = base.appendingPathComponent("output")
         try zip.extract(["资料/原名.txt"], to: output)
         #expect(try Data(contentsOf: output.appendingPathComponent("资料/原名.txt")) == Data([42]))
         try write("ignored.txt", checksum: crc ^ 1)
-        #expect(try ZipFile(url).members.first?.path == "é.txt")
+        #expect(try ArchiveFile(url).members.first?.path == "é.txt")
         for unsafe in ["../escape", "OTHER.txt"] {
             try write(unsafe, checksum: crc)
-            #expect(throws: ZipError.self) { try ZipFile(url) }
+            #expect(throws: ZipError.self) { try ArchiveFile(url) }
         }
     }
 }

@@ -3,7 +3,7 @@ import QuickLookUI
 import SwiftUI
 
 struct MemberList: NSViewRepresentable {
-    let zip: ZipFile
+    let zip: ArchiveFile
     let workspace: Workspace
     let members: [Member]
     @Binding var selection: Set<String>
@@ -29,7 +29,7 @@ struct MemberList: NSViewRepresentable {
 }
 
 private final class MemberTable: NSTableView, NSTableViewDataSource, NSTableViewDelegate {
-    let zip: ZipFile
+    let zip: ArchiveFile
     let workspace: Workspace
     private var input = [Member]()
     private var rows = [Member]()
@@ -40,7 +40,7 @@ private final class MemberTable: NSTableView, NSTableViewDataSource, NSTableView
     private var loading: Task<Void, Never>?
     private var preview: (stage: Staging, url: URL)?
 
-    init(zip: ZipFile, workspace: Workspace) {
+    init(zip: ArchiveFile, workspace: Workspace) {
         self.zip = zip
         self.workspace = workspace
         super.init(frame: .zero)

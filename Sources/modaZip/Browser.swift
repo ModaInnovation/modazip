@@ -9,12 +9,12 @@ private struct Folder: Identifiable {
 }
 
 struct BrowserIndex: Sendable {
-    let zip: ZipFile
+    let zip: ArchiveFile
     let rows: [Member]
     fileprivate let folders: [Folder]
 
     // ZIP 可以只记录叶子文件。为列表和目录树补出可选、可拖出的父目录，校验仍用原始清单。
-    init(_ zip: ZipFile) {
+    init(_ zip: ArchiveFile) {
         self.zip = zip
         var entries = zip.members
         var directories = Set(entries.lazy.filter(\.directory).map(\.path))

@@ -17,7 +17,7 @@ struct ModaZipApp: App {
         .defaultSize(width: 1000, height: 630)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button(tr("打开 ZIP…", "Open ZIP…")) { delegate.model.choose(create: false) }
+                Button(tr("打开压缩包…", "Open Archive…")) { delegate.model.choose(create: false) }
                     .keyboardShortcut("o")
                 Button(tr("新建 ZIP…", "New ZIP…")) { delegate.model.choose(create: true) }
                     .keyboardShortcut("n")
@@ -118,7 +118,9 @@ final class Workspace {
         panel.canChooseDirectories = create
         panel.allowsMultipleSelection = create
         panel.showsHiddenFiles = create
-        if !create { panel.allowedContentTypes = [.zip] }
+        if !create {
+            panel.allowedContentTypes = ArchiveFormat.allCases.compactMap { UTType(filenameExtension: $0.rawValue) }
+        }
         panel.prompt = create ? tr("查看清单", "Review") : tr("打开", "Open")
         guard panel.runModal() == .OK, let url = panel.urls.first else { return }
         if create { review(panel.urls) } else { open(url) }
@@ -127,7 +129,7 @@ final class Workspace {
     @discardableResult
     func receive(_ urls: [URL]) -> Bool {
         guard job == nil, let first = urls.first, urls.allSatisfy(\.isFileURL) else { return false }
-        if urls.count == 1 && first.pathExtension.lowercased() == "zip" { open(first) }
+        if urls.count == 1 && ArchiveFormat.shouldOpen(first) { open(first) }
         else { review(urls) }
         return true
     }
@@ -141,7 +143,7 @@ final class Workspace {
     }
 
     func open(_ url: URL) {
-        run({ try BrowserIndex(ZipFile(url)) }) { self.show($0) }
+        run({ try BrowserIndex(ArchiveFile(url)) }) { self.show($0) }
     }
 
     private func show(_ archive: BrowserIndex) {
@@ -166,7 +168,7 @@ final class Workspace {
         }
     }
 
-    func extract(_ zip: ZipFile, paths: Set<String>) {
+    func extract(_ zip: ArchiveFile, paths: Set<String>) {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -188,7 +190,7 @@ private struct WorkspaceView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 BrandName("Zip", size: 22).padding(.trailing, 8)
-                Button(tr("打开 ZIP…", "Open ZIP…"), systemImage: "folder") { model.choose(create: false) }
+                Button(tr("打开压缩包…", "Open Archive…"), systemImage: "folder") { model.choose(create: false) }
                 Button(tr("新建 ZIP…", "New ZIP…"), systemImage: "plus") { model.choose(create: true) }
                 Spacer()
                 if let archive = model.archive {
@@ -229,11 +231,13 @@ private struct WorkspaceView: View {
                 } else {
                     ContentUnavailableView {
                         Image(systemName: "doc.zipper").font(.system(size: 46)).foregroundStyle(ModaTheme.accent)
-                        Text(tr("拖入 ZIP 或项目文件夹", "Drop a ZIP or project folder"))
+                        Text(tr("拖入压缩包或项目文件夹", "Drop an archive or project folder"))
                     } description: {
-                        Text(tr("打开压缩包浏览文件，或检查打包清单后创建 ZIP。",
-                                "Browse an archive or review project files before creating a ZIP."))
+                        Text(tr("浏览 ZIP、7z 和 RAR，或检查打包清单后创建 ZIP。",
+                                "Browse ZIP, 7z and RAR archives or review files before creating a ZIP."))
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
                 }
             }
             .id(model.document)
