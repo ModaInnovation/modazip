@@ -59,7 +59,7 @@ func physicalParent(of url: URL) throws -> URL {
 }
 
 // 旧版和当前版本共用此布局。只隔离暂存内容，不清理其他会话或用户留下的文件。
-enum Staging {
+final class Staging: Sendable {
     static let prefix = ".modaZip-"
     static let payload = "payload"
 
@@ -71,20 +71,34 @@ enum Staging {
         let parts = url.pathComponents
         return zip(parts, parts.dropFirst()).contains { isDirectoryName($0) && $1 == payload }
     }
+
+    private let directory: URL
+    let root: URL
+
+    init(beside destination: URL) throws {
+        let parent = try physicalParent(of: destination)
+        let folder = parent.appendingPathComponent(Self.prefix + UUID().uuidString)
+        guard mkdir(folder.path, 0o700) == 0 else { throw ZipError.destination }
+        directory = folder
+        root = folder.appendingPathComponent(Self.payload)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    func publish(_ source: URL, to destination: URL) throws {
+        let parent = try physicalParent(of: destination)
+        guard parent.path == directory.deletingLastPathComponent().path else { throw ZipError.destination }
+        let target = parent.appendingPathComponent(destination.lastPathComponent)
+        try Task.checkCancellation()
+        guard renamex_np(source.path, target.path, UInt32(RENAME_EXCL)) == 0 else { throw ZipError.destination }
+    }
 }
 
 // 同卷暂存，成功后一次性提交。即使目标在处理期间出现，也不能覆盖。
 func staged<T>(at destination: URL, write: (URL) throws -> T) throws -> T {
-    let manager = FileManager.default
-    let parent = try physicalParent(of: destination)
-    let scratch = parent.appendingPathComponent(Staging.prefix + UUID().uuidString)
-    guard mkdir(scratch.path, 0o700) == 0 else { throw ZipError.destination }
-    defer { try? manager.removeItem(at: scratch) }
-    let payload = scratch.appendingPathComponent(Staging.payload)
-    let result = try write(payload)
-    try Task.checkCancellation()
-    let target = parent.appendingPathComponent(destination.lastPathComponent)
-    guard renamex_np(payload.path, target.path, UInt32(RENAME_EXCL)) == 0 else { throw ZipError.destination }
+    let stage = try Staging(beside: destination)
+    let result = try write(stage.root)
+    try stage.publish(stage.root, to: destination)
     return result
 }
 
@@ -94,6 +108,17 @@ struct Member: Identifiable, Equatable, Sendable {
     let size: Int64
     let crc: UInt32
     var id: String { path }
+    var components: [String] { (path as NSString).pathComponents }
+
+    func isSelected(by paths: Set<String>) -> Bool {
+        if paths.contains(path) { return true }
+        var parent = (path as NSString).deletingLastPathComponent
+        while !parent.isEmpty {
+            if paths.contains(parent) { return true }
+            parent = (parent as NSString).deletingLastPathComponent
+        }
+        return false
+    }
 }
 
 private extension Data {
@@ -208,33 +233,43 @@ struct ZipFile: Sendable {
     }
 
     func extract(_ selection: Set<String>, to destination: URL) throws {
-        let wanted = Set(members.filter { item in
-            if selection.contains(item.path) { return true }
-            return item.path.indices.contains { item.path[$0] == "/" && selection.contains(String(item.path[..<$0])) }
-        }.map(\.path))
-        guard !wanted.isEmpty else { throw ZipError.invalid }
-        try staged(at: destination) { root in
-            let updated = try Self.read(url) { archive, entry, member in
-                guard wanted.contains(member.path) else { return }
-                let target = root.appendingPathComponent(member.path)
-                let folder = member.directory ? target : target.deletingLastPathComponent()
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                        attributes: [.posixPermissions: 0o700])
-                guard !member.directory else { return }
-                let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY, 0o600)
-                guard fd >= 0 else { throw ZipError.destination }
-                let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-                var remaining = member.size
-                let crc = try archive.extract(entry, bufferSize: 65536) { data in
-                    try Task.checkCancellation()
-                    remaining -= Int64(data.count)
-                    guard remaining >= 0 else { throw ZipError.invalid }
-                    try file.write(contentsOf: data)
-                }
-                try file.close()
-                guard remaining == 0, crc == member.crc else { throw ZipError.invalid }
+        let stage = try prepare(selection, beside: destination)
+        try stage.publish(stage.root, to: destination)
+    }
+
+    func prepare(_ selection: Set<String>, beside destination: URL) throws -> Staging {
+        try Task.checkCancellation()
+        guard !selection.isEmpty else { throw ZipError.invalid }
+        let exactFile = selection.count == 1 && members.contains { !$0.directory && selection.contains($0.path) }
+        let stage = try Staging(beside: destination)
+        var matched = false
+        var index = 0
+        let updated = try Self.read(url) { archive, entry, member in
+            guard index < members.count, members[index] == member else { throw ZipError.changed }
+            index += 1
+            guard exactFile ? selection.contains(member.path) : member.isSelected(by: selection) else { return }
+            matched = true
+            let target = stage.root.appendingPathComponent(member.path)
+            let folder = member.directory ? target : target.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            guard !member.directory else { return }
+            let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY, 0o600)
+            guard fd >= 0 else { throw ZipError.destination }
+            let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            var remaining = member.size
+            let crc = try archive.extract(entry, bufferSize: 65536) { data in
+                try Task.checkCancellation()
+                remaining -= Int64(data.count)
+                guard remaining >= 0 else { throw ZipError.invalid }
+                try file.write(contentsOf: data)
             }
-            guard updated == members else { throw ZipError.changed }
+            try file.close()
+            guard remaining == 0, crc == member.crc else { throw ZipError.invalid }
         }
+        guard updated.count == members.count else { throw ZipError.changed }
+        guard matched else { throw ZipError.invalid }
+        try Task.checkCancellation()
+        return stage
     }
 }
