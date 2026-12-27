@@ -3,7 +3,7 @@ import Foundation
 import Synchronization
 
 // 密码只属于当前文档。文件承诺可能比窗口活得更久，切换或关闭时主动清空。
-final class ZIPPassword: Sendable, CustomReflectable {
+final class ArchivePassword: Sendable, CustomReflectable {
     private let bytes: Mutex<[CChar]>
     var customMirror: Mirror { Mirror(self, children: [:]) }
 
@@ -12,7 +12,7 @@ final class ZIPPassword: Sendable, CustomReflectable {
         bytes = Mutex(Array(text.utf8CString))
     }
 
-    func withCString(_ body: (UnsafePointer<CChar>) -> Int32) throws -> Int32 {
+    func withCString<T: Sendable>(_ body: (UnsafePointer<CChar>) -> T) throws -> T {
         try bytes.withLock { value in
             guard !value.isEmpty else { throw CancellationError() }
             return value.withUnsafeBufferPointer { body($0.baseAddress!) }
@@ -32,7 +32,7 @@ final class ZIPPassword: Sendable, CustomReflectable {
     deinit { clear() }
 }
 
-func writeEncrypted(_ files: [Source], to payload: URL, password: ZIPPassword) throws {
+func writeEncrypted(_ files: [Source], to payload: URL, password: ArchivePassword) throws {
     guard files.contains(where: { !$0.directory }) else { throw ZipError.filesRequired }
     guard let writer = mzCreateZIP(payload.path) else { throw ZipError.destination }
     var closed = false

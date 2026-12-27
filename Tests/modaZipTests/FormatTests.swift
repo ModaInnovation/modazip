@@ -91,7 +91,9 @@ func unsupportedMembers(_ format: String) throws {
         do {
             _ = try ArchiveFile(url)
             Issue.record("Opened \(url.lastPathComponent)")
-        } catch ZipError.encrypted {}
+        } catch let error as ZipError {
+            #expect(error == (format == "7z" ? .passwordRequired : .encrypted))
+        }
     }
     for name in ["link", "collision"] {
         let url = try fixture(name, format)

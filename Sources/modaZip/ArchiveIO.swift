@@ -5,7 +5,7 @@ import ZIPFoundation
 enum ZipError: LocalizedError, Equatable {
     case unsafePath(String), limit, changed, invalid, destination, ignore
     case encrypted, multipart, unsupported, legacySolid, missingRARChecksum, redirection
-    case passwordRequired, wrongPassword, passwordFormat, filesRequired
+    case passwordRequired, wrongPassword, passwordFormat, filesRequired, noSevenData
 
     var errorDescription: String? {
         switch self {
@@ -18,16 +18,18 @@ enum ZipError: LocalizedError, Equatable {
         case .invalid:
             tr("压缩包损坏或压缩方式不受支持。", "Damaged archive or unsupported compression method.")
         case .encrypted:
-            tr("暂不支持此加密方式。请选择使用同一密码的 WinZip AES-256 压缩包。",
-               "Unsupported encryption. Choose a WinZip AES-256 archive with a single password.")
+            tr("暂不支持此加密方式。请选择使用同一密码的 AES-256 ZIP 或 7z 压缩包。",
+               "Unsupported encryption. Choose an AES-256 ZIP or 7z archive with one password.")
         case .passwordRequired:
-            tr("请输入 ZIP 密码。", "Enter the ZIP password.")
+            tr("请输入压缩包密码。", "Enter the archive password.")
         case .wrongPassword:
             tr("密码错误或文件已损坏，请重试。", "Incorrect password or damaged file. Try again.")
         case .passwordFormat:
             tr("请输入 1 至 128 个 UTF-8 字节的密码，不能包含空字符。", "Use 1–128 UTF-8 bytes without null characters.")
         case .filesRequired:
             tr("请至少选择一个文件进行加密。", "Select at least one file to encrypt.")
+        case .noSevenData:
+            tr("请选择至少一个非空文件，或开启文件名加密。", "Select a nonempty file or encrypt file names.")
         case .multipart:
             tr("暂不支持分卷压缩包，请选择完整的单卷文件。", "Split archives are not supported. Choose a complete single-volume archive.")
         case .unsupported:
@@ -109,6 +111,17 @@ final class Staging: Sendable {
 
     deinit { try? FileManager.default.removeItem(at: directory) }
 
+    func create(_ member: Member) throws -> Int32? {
+        let target = root.appendingPathComponent(member.path)
+        let folder = member.directory ? target : target.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        guard !member.directory else { return nil }
+        let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY, 0o600)
+        guard fd >= 0 else { throw ZipError.destination }
+        return fd
+    }
+
     func publish(_ source: URL, to destination: URL) throws {
         let parent = try physicalParent(of: destination)
         guard parent.path == directory.deletingLastPathComponent().path else { throw ZipError.destination }
@@ -179,24 +192,32 @@ struct ArchiveFile: Sendable {
     private(set) var url: URL
     let members: [Member]
     private var native: NativeArchive?
-    let password: ZIPPassword?
+    let password: ArchivePassword?
+    private(set) var namesHidden = false
 
     mutating func published(at destination: URL) throws {
         try native?.published(at: destination)
         url = destination
     }
 
-    init(_ url: URL, password: ZIPPassword? = nil, verifyAll: Bool = false) throws {
+    init(_ url: URL, password: ArchivePassword? = nil, verifyAll: Bool = false) throws {
         self.url = url
         if ArchiveFormat.isVolume(url) { throw ZipError.multipart }
         let reader = try NativeArchive(url)
+        native = reader
+        self.password = password
+        if let reader, reader.isSevenZip, let password {
+            let seven = try SevenReader(reader, password: password)
+            try seven.verify(all: verifyAll)
+            members = seven.members
+            namesHidden = seven.namesHidden
+            return
+        }
         if reader?.usesAES == true {
             guard password != nil else { throw ZipError.passwordRequired }
         } else if password != nil {
             throw ZipError.changed
         }
-        native = reader
-        self.password = password
         let probe = reader?.passwordProbe
         members = try Self.read(url, native: reader, password: password) { member, read in
             if !member.directory && (verifyAll || member.path == probe) {
@@ -263,7 +284,7 @@ struct ArchiveFile: Sendable {
         return utf8 ?? entry.path
     }
 
-    private static func read(_ url: URL, native: NativeArchive?, password: ZIPPassword?,
+    private static func read(_ url: URL, native: NativeArchive?, password: ArchivePassword?,
                              visit: MemberVisitor) throws -> [Member] {
         if let native { return try native.read(password: password, visit: visit) }
         let records = try centralDirectory(ArchiveInput(url))
@@ -297,6 +318,12 @@ struct ArchiveFile: Sendable {
         guard !selection.isEmpty else { throw ZipError.invalid }
         let exactFile = selection.count == 1 && members.contains { !$0.directory && selection.contains($0.path) }
         let stage = try Staging(beside: destination)
+        if let native, native.isSevenZip, let password {
+            let seven = try SevenReader(native, password: password)
+            guard seven.members == members, seven.namesHidden == namesHidden else { throw ZipError.changed }
+            try seven.extract(selection, into: stage)
+            return stage
+        }
         var matched = false
         var index = 0
         let updated = try Self.read(url, native: native, password: password) { member, read in
@@ -304,13 +331,7 @@ struct ArchiveFile: Sendable {
             index += 1
             guard exactFile ? selection.contains(member.path) : member.isSelected(by: selection) else { return }
             matched = true
-            let target = stage.root.appendingPathComponent(member.path)
-            let folder = member.directory ? target : target.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            guard !member.directory else { return }
-            let fd = open(target.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW_ANY, 0o600)
-            guard fd >= 0 else { throw ZipError.destination }
+            guard let fd = try stage.create(member) else { return }
             let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             var remaining = member.size
             try read { data in

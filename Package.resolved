@@ -1,5 +1,5 @@
 {
-  "originHash" : "3c58a7be9c854903c8911f99e6b4d1e858ed5d118ac9f88dec4c0b944703e719",
+  "originHash" : "e534b2173a88b81f8bab4bfb7bb36257ba2be43a60d5a9e4cc08d4b9251bb187",
   "pins" : [
     {
       "identity" : "modakit",
@@ -8,6 +8,14 @@
       "state" : {
         "revision" : "8823b77415582a788495601eb1782d6392b28e83",
         "version" : "0.6.2"
+      }
+    },
+    {
+      "identity" : "plzmasdk",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/OlehKulykov/PLzmaSDK.git",
+      "state" : {
+        "revision" : "4dbac7ac03ffd7f69ea5b03ec149683a351c37a9"
       }
     },
     {

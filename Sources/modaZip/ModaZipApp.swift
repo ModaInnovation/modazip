@@ -19,7 +19,7 @@ struct ModaZipApp: App {
             CommandGroup(replacing: .newItem) {
                 Button(tr("打开压缩包…", "Open Archive…")) { delegate.model.choose(create: false) }
                     .keyboardShortcut("o")
-                Button(tr("新建 ZIP…", "New ZIP…")) { delegate.model.choose(create: true) }
+                Button(tr("新建压缩包…", "New Archive…")) { delegate.model.choose(create: true) }
                     .keyboardShortcut("n")
             }
         }
@@ -171,7 +171,7 @@ final class Workspace {
 
     func open(_ url: URL) {
         run({ worker in
-            var password: ZIPPassword?
+            var password: ArchivePassword?
             while true {
                 try Task.checkCancellation()
                 do {
@@ -181,7 +181,7 @@ final class Workspace {
                 } catch let error as ZipError where error == .passwordRequired || error == .wrongPassword {
                     try Task.checkCancellation()
                     password?.clear()
-                    password = try ZIPPassword.request(for: url, creating: false, retry: error == .wrongPassword)
+                    password = try ArchivePassword.request(for: url, retry: error == .wrongPassword)
                 }
             }
         }) { self.show($0) }
@@ -195,8 +195,9 @@ final class Workspace {
 
     func save(_ plan: PackagePlan) {
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.zip]
-        panel.nameFieldStringValue = "Archive.zip"
+        guard let type = UTType(filenameExtension: plan.format.rawValue) else { return report(ZipError.unsupported) }
+        panel.allowedContentTypes = [type]
+        panel.nameFieldStringValue = "Archive." + plan.format.rawValue
         if let source = plan.sources.first {
             var parent = source.url
             for _ in source.path.split(separator: "/") { parent.deleteLastPathComponent() }
@@ -204,7 +205,7 @@ final class Workspace {
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         run({ worker in
-            let password = plan.encrypt ? try ZIPPassword.request(for: url, creating: true) : nil
+            let password = plan.encrypt ? try ArchivePassword.request(for: url, creating: plan) : nil
             return try await worker.perform { try BrowserIndex(plan.write(to: url, password: password)) }
         }) { index in
             self.show(index)
@@ -235,7 +236,7 @@ private struct WorkspaceView: View {
             HStack(spacing: 12) {
                 BrandName("Zip", size: 22).padding(.trailing, 8)
                 Button(tr("打开压缩包…", "Open Archive…"), systemImage: "folder") { model.choose(create: false) }
-                Button(tr("新建 ZIP…", "New ZIP…"), systemImage: "plus") { model.choose(create: true) }
+                Button(tr("新建压缩包…", "New Archive…"), systemImage: "plus") { model.choose(create: true) }
                 Spacer()
                 if let archive = model.archive {
                     Label(archive.zip.url.lastPathComponent, systemImage: archive.zip.password == nil ? "doc.zipper" : "lock.fill")
@@ -277,8 +278,8 @@ private struct WorkspaceView: View {
                         Image(systemName: "doc.zipper").font(.system(size: 46)).foregroundStyle(ModaTheme.accent)
                         Text(tr("拖入压缩包或项目文件夹", "Drop an archive or project folder"))
                     } description: {
-                        Text(tr("浏览 ZIP、7z 和 RAR，或检查打包清单后创建 ZIP。",
-                                "Browse ZIP, 7z and RAR archives or review files before creating a ZIP."))
+                        Text(tr("浏览 ZIP、7z 和 RAR，或检查打包清单后创建 ZIP、7z。",
+                                "Browse ZIP, 7z and RAR archives or review files to create a ZIP or 7z archive."))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())

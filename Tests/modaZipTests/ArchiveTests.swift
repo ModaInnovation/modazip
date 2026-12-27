@@ -37,7 +37,7 @@ func roundTrip(_ preset: Preset, _ encrypt: Bool) throws {
         if preset == .share { expected.subtract(sensitive.union([".git/HEAD", "src/local", "other.tmp"])) }
         let paths = Set(expected.map { "Demo/" + $0 })
         #expect(Set(plan.included.map(\.path)) == paths)
-        let password = encrypt ? try ZIPPassword(UUID().uuidString) : nil
+        let password = encrypt ? try ArchivePassword(UUID().uuidString) : nil
         let zip = try plan.write(to: base.appendingPathComponent("out.zip"), password: password)
         #expect((zip.password != nil) == encrypt)
         #expect(Set(zip.members.map(\.path)) == paths)
@@ -51,24 +51,63 @@ func roundTrip(_ preset: Preset, _ encrypt: Bool) throws {
     }
 }
 
-@Test func encryptedSensitiveChoicesOverrideIgnoreRules() throws {
+@Test(arguments: [OutputFormat.zip, .sevenZip])
+func encryptedSensitiveChoicesOverrideIgnoreRules(_ format: OutputFormat) throws {
     try fixture { base, root in
         var plan = try PackagePlan([root])
+        plan.format = format
+        plan.hideNames = format == .sevenZip
         plan.encrypt = true
         plan.keepSensitive = true
-        let password = try ZIPPassword(UUID().uuidString)
-        let all = try plan.write(to: base.appendingPathComponent("keep.zip"), password: password)
+        let password = try ArchivePassword(UUID().uuidString)
+        let all = try plan.write(to: base.appendingPathComponent("keep." + format.rawValue), password: password)
         let secrets = Set(sensitive.map { "Demo/" + $0 })
         #expect(secrets.isSubset(of: Set(all.members.map(\.path))))
         plan.apply(.share)
         for source in plan.sources { plan.choices[source.path] = source.sensitive }
-        let only = try plan.write(to: base.appendingPathComponent("only.zip"), password: password)
+        let only = try plan.write(to: base.appendingPathComponent("only." + format.rawValue), password: password)
         #expect(Set(only.members.map(\.path)) == secrets)
         let output = base.appendingPathComponent("selected")
         try only.extract(["Demo"], to: output)
         for key in sensitive {
             #expect(try Data(contentsOf: output.appendingPathComponent("Demo/" + key)) == Data(samples[key]!.utf8))
         }
+    }
+}
+
+@Test(arguments: [false, true, nil] as [Bool?])
+func sevenRoundTrip(_ hidden: Bool?) throws {
+    try fixture { base, root in
+        let path = "Demo/目录/样本📦.txt"
+        let sample = Data(String(repeating: "中文内容\n", count: 4096).utf8)
+        let empty = root.appendingPathComponent("目录/空文件夹")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+        try sample.write(to: base.appendingPathComponent(path))
+        var plan = try PackagePlan([root])
+        plan.format = .sevenZip
+        plan.encrypt = hidden != nil
+        plan.hideNames = hidden == true
+        let password = plan.encrypt ? try ArchivePassword(UUID().uuidString + "中文📦") : nil
+        let url = base.appendingPathComponent("测试.7z")
+        let archive = try plan.write(to: url, password: password)
+        #expect(archive.namesHidden == plan.hideNames)
+        #expect(plan.included.allSatisfy { !$0.sensitive })
+        #expect(Set(archive.members.map(\.path)) == Set(plan.included.map(\.path)))
+        if plan.encrypt {
+            #expect(throws: ZipError.passwordRequired) { try ArchiveFile(url) }
+            #expect(throws: ZipError.wrongPassword) { try ArchiveFile(url, password: ArchivePassword(UUID().uuidString)) }
+        }
+        let reopened = try ArchiveFile(url, password: password)
+        let out = base.appendingPathComponent("output")
+        try reopened.extract(["Demo"], to: out)
+        #expect(try Data(contentsOf: out.appendingPathComponent(path)) == sample)
+        #expect(try Data(contentsOf: out.appendingPathComponent("Demo/empty")).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: out.appendingPathComponent("Demo/目录/空文件夹").path).isEmpty)
+        #expect(throws: ZipError.destination) { try archive.extract([path], to: out) }
+        let selection = base.appendingPathComponent("selection")
+        try archive.extract([path], to: selection)
+        #expect(try Data(contentsOf: selection.appendingPathComponent(path)) == sample)
+        #expect(!FileManager.default.fileExists(atPath: selection.appendingPathComponent("Demo/empty").path))
     }
 }
 

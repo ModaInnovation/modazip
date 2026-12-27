@@ -57,6 +57,7 @@ struct NativeArchive: Sendable {
     private var original: stat
     private var records = [ZIPRecord]()
     var usesAES: Bool { kind == .aesZIP }
+    var isSevenZip: Bool { kind == .sevenZip }
     var passwordProbe: String? {
         records.lazy.filter { !$0.directory }.min { $0.size < $1.size }?.name
     }
@@ -97,10 +98,15 @@ struct NativeArchive: Sendable {
         url = destination
     }
 
-    func read(password: ZIPPassword? = nil, visit: MemberVisitor) throws -> [Member] {
+    func checkedInput() throws -> ArchiveInput {
         try Task.checkCancellation()
         let input = try ArchiveInput(url)
         try input.verify(original)
+        return input
+    }
+
+    func read(password: ArchivePassword? = nil, visit: MemberVisitor) throws -> [Member] {
+        let input = try checkedInput()
         let expected: RARIndex?
         switch kind {
         case .sevenZip, .aesZIP: expected = nil
@@ -138,7 +144,7 @@ struct NativeArchive: Sendable {
             try check(status, reader)
             guard let entry else { throw ZipError.invalid }
             let encrypted = archive_entry_is_encrypted(entry) != 0
-            if encrypted && !usesAES { throw ZipError.encrypted }
+            if encrypted && !usesAES { throw isSevenZip ? ZipError.passwordRequired : ZipError.encrypted }
             guard let raw = archive_entry_pathname_utf8(entry), let name = String(validatingCString: raw) else {
                 throw ZipError.invalid
             }
@@ -177,7 +183,9 @@ struct NativeArchive: Sendable {
     }
 
     private func check(_ status: Int32, _ reader: OpaquePointer) throws {
-        if !usesAES && archive_read_has_encrypted_entries(reader) > 0 { throw ZipError.encrypted }
+        if !usesAES && archive_read_has_encrypted_entries(reader) > 0 {
+            throw isSevenZip ? ZipError.passwordRequired : ZipError.encrypted
+        }
         if usesAES, status != ARCHIVE_OK, let reason = archive_error_string(reader),
            String(cString: reason).contains("Incorrect passphrase") { throw ZipError.wrongPassword }
         guard status == ARCHIVE_OK else { throw ZipError.invalid }
