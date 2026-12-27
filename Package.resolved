@@ -1,0 +1,24 @@
+{
+  "originHash" : "5c9e8a85ac50550d1234099f35b96289f11be8c8d5bc9875815ff3f440288b6f",
+  "pins" : [
+    {
+      "identity" : "modakit",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ModaInnovation/ModaKit.git",
+      "state" : {
+        "revision" : "8823b77415582a788495601eb1782d6392b28e83",
+        "version" : "0.6.2"
+      }
+    },
+    {
+      "identity" : "zipfoundation",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/weichsel/ZIPFoundation.git",
+      "state" : {
+        "revision" : "e7048f0569f0ba37df26f8357f560b9d25e9a284",
+        "version" : "0.9.21"
+      }
+    }
+  ],
+  "version" : 3
+}

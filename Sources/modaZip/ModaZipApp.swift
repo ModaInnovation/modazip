@@ -1,0 +1,233 @@
+import ModaAppCore
+import ModaDesign
+import ModaDiagnostics
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+struct ModaZipApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+
+    var body: some Scene {
+        Window("modaZip", id: "archive") {
+            WorkspaceView(model: delegate.model)
+                .frame(minWidth: 820, minHeight: 530)
+                .appLocale().modaAppearance()
+        }
+        .defaultSize(width: 1000, height: 630)
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button(tr("打开 ZIP…", "Open ZIP…")) { delegate.model.choose(create: false) }
+                    .keyboardShortcut("o")
+                Button(tr("新建 ZIP…", "New ZIP…")) { delegate.model.choose(create: true) }
+                    .keyboardShortcut("n")
+            }
+        }
+        Settings { Preferences().appLocale().modaAppearance() }
+    }
+}
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let model = Workspace()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        ModaAppearancePreference.shared.applyToApplication()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        model.receive(urls)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let work = model.job else { return .terminateNow }
+        work.cancel()
+        Task {
+            await work.value
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+}
+
+private actor FileWorker {
+    func perform<T: Sendable>(_ operation: @Sendable () throws -> T) rethrows -> T { try operation() }
+}
+
+@Observable @MainActor
+final class Workspace {
+    private let worker = FileWorker()
+    var job: Task<Void, Never>?
+    var document = UUID()
+    var archive: ZipFile?
+    var plan: PackagePlan?
+    var result: URL?
+    var issue: String?
+
+    private func run<T: Sendable>(_ operation: @escaping @Sendable () throws -> T, finish: @escaping (T) -> Void) {
+        guard job == nil else { return }
+        result = nil
+        issue = nil
+        job = Task {
+            defer { job = nil }
+            do {
+                finish(try await worker.perform(operation))
+            } catch is CancellationError {
+                return
+            } catch {
+                issue = (error as? ZipError)?.errorDescription ?? tr("无法完成操作，请检查文件格式、权限和可用空间。",
+                                                                    "Check the file format, permissions and available space.")
+            }
+        }
+    }
+
+    func choose(create: Bool) {
+        guard job == nil else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = create
+        panel.allowsMultipleSelection = create
+        panel.showsHiddenFiles = create
+        if !create { panel.allowedContentTypes = [.zip] }
+        panel.prompt = create ? tr("查看清单", "Review") : tr("打开", "Open")
+        guard panel.runModal() == .OK, let url = panel.urls.first else { return }
+        if create { review(panel.urls) } else { open(url) }
+    }
+
+    @discardableResult
+    func receive(_ urls: [URL]) -> Bool {
+        guard job == nil, let first = urls.first, urls.allSatisfy(\.isFileURL) else { return false }
+        if urls.count == 1 && first.pathExtension.lowercased() == "zip" { open(first) }
+        else { review(urls) }
+        return true
+    }
+
+    func review(_ urls: [URL]) {
+        run({ try PackagePlan(urls) }) { plan in
+            self.document = UUID()
+            self.archive = nil
+            self.plan = plan
+        }
+    }
+
+    func open(_ url: URL) {
+        run({ try ZipFile(url) }) { self.show($0) }
+    }
+
+    private func show(_ archive: ZipFile) {
+        document = UUID()
+        plan = nil
+        self.archive = archive
+    }
+
+    func save(_ plan: PackagePlan) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.zip]
+        panel.nameFieldStringValue = "Archive.zip"
+        if let source = plan.sources.first {
+            var parent = source.url
+            for _ in source.path.split(separator: "/") { parent.deleteLastPathComponent() }
+            panel.directoryURL = parent
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        run({ try plan.write(to: url) }) { zip in
+            self.show(zip)
+            self.result = url
+        }
+    }
+
+    func extract(_ zip: ZipFile, paths: Set<String>) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.directoryURL = zip.url.deletingLastPathComponent()
+        let stem = zip.url.deletingPathExtension().lastPathComponent
+        let name = ["", ".", ".."].contains(stem) ? "Archive" : stem
+        panel.message = tr("将在所选位置新建「\(name)」文件夹。", "Creates a new folder named “\(name)” here.")
+        panel.prompt = tr("解压", "Extract")
+        guard panel.runModal() == .OK, let parent = panel.url else { return }
+        let target = parent.appendingPathComponent(name)
+        run({ try zip.extract(paths, to: target) }) { self.result = target }
+    }
+}
+
+private struct WorkspaceView: View {
+    let model: Workspace
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                BrandName("Zip", size: 22).padding(.trailing, 8)
+                Button(tr("打开 ZIP…", "Open ZIP…"), systemImage: "folder") { model.choose(create: false) }
+                Button(tr("新建 ZIP…", "New ZIP…"), systemImage: "plus") { model.choose(create: true) }
+                Spacer()
+                if let archive = model.archive {
+                    Label(archive.url.lastPathComponent, systemImage: "doc.zipper")
+                        .lineLimit(1).truncationMode(.middle).help(archive.url.path)
+                }
+                SettingsLink { Image(systemName: "gearshape") }.help(tr("设置", "Settings"))
+            }
+            .buttonStyle(ActionStyle()).padding(14).disabled(model.job != nil)
+            Divider()
+            if let task = model.job {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(tr("正在处理…", "Working…"))
+                    Spacer()
+                    Button(tr("取消", "Cancel")) { task.cancel() }
+                }.padding(12)
+            } else if let error = model.issue {
+                ModaInlineBanner(tone: .error, message: error, onDismiss: { model.issue = nil }).padding(12)
+            } else if let output = model.result {
+                ModaInlineBanner(tone: .success, message: tr("已保存 \(output.lastPathComponent)", "Saved \(output.lastPathComponent)"),
+                                 actionTitle: tr("在访达中显示", "Show in Finder"),
+                                 onAction: { NSWorkspace.shared.activateFileViewerSelecting([output]) },
+                                 onDismiss: { model.result = nil }).padding(12)
+            }
+            Group {
+                if let zip = model.archive {
+                    Browser(zip: zip) { model.extract(zip, paths: $0) }
+                } else if let plan = model.plan {
+                    Composer(plan: plan, save: model.save)
+                } else {
+                    ContentUnavailableView {
+                        Image(systemName: "doc.zipper").font(.system(size: 46)).foregroundStyle(ModaTheme.accent)
+                        Text(tr("拖入 ZIP 或项目文件夹", "Drop a ZIP or project folder"))
+                    } description: {
+                        Text(tr("打开压缩包浏览文件，或检查打包清单后创建 ZIP。",
+                                "Browse an archive or review project files before creating a ZIP."))
+                    }
+                }
+            }
+            .id(model.document)
+            .disabled(model.job != nil)
+        }
+        .background(ModaTheme.canvas).tint(ModaTheme.accent)
+        .dropDestination(for: URL.self) { urls, _ in model.receive(urls) }
+    }
+}
+
+private struct Preferences: View {
+    @State private var feedback = false
+
+    var body: some View {
+        let title = tr("诊断与反馈", "Diagnostics & Feedback")
+        ModaSettingsContainer(productSuffix: "Zip", items: [
+            .init(id: false, title: tr("通用"), symbol: "gearshape"),
+            .init(id: true, title: tr("反馈", "Feedback"), symbol: "bubble.left", group: .system),
+        ], selection: $feedback, pageTitle: feedback ? title : tr("通用")) {
+            if feedback {
+                ModaDiagnosticsSection(config: FeedbackConfig(
+                    appName: "modaZip", issueURL: URL(string: "https://github.com/ModaInnovation/modazip/issues/new")!,
+                    supportEmail: FeedbackConfig.defaultSupportEmail))
+            } else {
+                ModaSettingsSection(tr("外观与语言", "Appearance & Language")) {
+                    ModaAppearanceRow()
+                    ModaSettingsDivider()
+                    ModaLanguageRow()
+                }
+            }
+        }.frame(minWidth: 720, idealWidth: 760, minHeight: 480, idealHeight: 520)
+    }
+}
