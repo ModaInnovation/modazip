@@ -4,13 +4,14 @@ import Testing
 
 private struct EncryptedFixture {
     let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-    let password: ZIPPassword
+    let password: ArchivePassword
     let contents: Data
     let file = "文档/样本.txt"
-    var url: URL { folder.appendingPathComponent("资料.zip") }
+    let url: URL
     let archive: ArchiveFile
 
-    init() throws {
+    init(format: OutputFormat = .zip) throws {
+        url = folder.appendingPathComponent("资料." + format.rawValue)
         var bytes = Data(count: 256 * 1024)
         bytes.withUnsafeMutableBytes { arc4random_buf($0.baseAddress!, $0.count) }
         contents = Data("用来核对的虚构数据\n".utf8) + bytes
@@ -19,9 +20,11 @@ private struct EncryptedFixture {
         try contents.write(to: folder.appendingPathComponent(file))
         try Data().write(to: root.appendingPathComponent("空文件"))
         var plan = try PackagePlan([root])
+        plan.format = format
         plan.encrypt = true
-        password = try ZIPPassword(UUID().uuidString)
-        archive = try plan.write(to: folder.appendingPathComponent("资料.zip"), password: password)
+        plan.hideNames = format == .sevenZip
+        password = try ArchivePassword(UUID().uuidString)
+        archive = try plan.write(to: url, password: password)
     }
 }
 
@@ -29,7 +32,7 @@ private struct EncryptedFixture {
     let fixture = try EncryptedFixture()
     defer { try? FileManager.default.removeItem(at: fixture.folder) }
     #expect(throws: ZipError.passwordRequired) { try ArchiveFile(fixture.url) }
-    #expect(throws: ZipError.wrongPassword) { try ArchiveFile(fixture.url, password: ZIPPassword(UUID().uuidString)) }
+    #expect(throws: ZipError.wrongPassword) { try ArchiveFile(fixture.url, password: ArchivePassword(UUID().uuidString)) }
     let archive = try ArchiveFile(fixture.url, password: fixture.password)
     let output = fixture.folder.appendingPathComponent("out")
     try archive.extract(["文档"], to: output)
@@ -43,7 +46,7 @@ private struct EncryptedFixture {
 
 @Test func rejectsMissingOrInvalidPasswordsAndPreservesDestinations() throws {
     for value in ["", String(repeating: "密", count: 43), "a\u{0}b"] {
-        #expect(throws: ZipError.passwordFormat) { try ZIPPassword(value) }
+        #expect(throws: ZipError.passwordFormat) { try ArchivePassword(value) }
     }
     let fixture = try EncryptedFixture()
     defer { try? FileManager.default.removeItem(at: fixture.folder) }
@@ -85,8 +88,9 @@ private struct EncryptedFixture {
     #expect(try !FileManager.default.contentsOfDirectory(atPath: fixture.folder.path).contains(where: Staging.isDirectoryName))
 }
 
-@Test @MainActor func encryptedBrowserSessionEndsOnSwitch() async throws {
-    let fixture = try EncryptedFixture()
+@Test(arguments: [OutputFormat.zip, .sevenZip])
+@MainActor func encryptedBrowserSessionEndsOnSwitch(_ format: OutputFormat) async throws {
+    let fixture = try EncryptedFixture(format: format)
     defer { try? FileManager.default.removeItem(at: fixture.folder) }
     let workspace = Workspace()
     workspace.archive = BrowserIndex(fixture.archive)
@@ -111,6 +115,56 @@ private struct EncryptedFixture {
     #expect(try !FileManager.default.contentsOfDirectory(atPath: fixture.folder.path).contains(where: Staging.isDirectoryName))
 }
 
+@Test func encryptedSevenRequiresDataOrProtectedNames() throws {
+    let fixture = try EncryptedFixture(format: .sevenZip)
+    defer { try? FileManager.default.removeItem(at: fixture.folder) }
+    let output = fixture.folder.appendingPathComponent("empty.7z")
+    var plan = try PackagePlan([fixture.folder.appendingPathComponent("文档/空文件")])
+    plan.format = .sevenZip
+    plan.encrypt = true
+    #expect(throws: ZipError.noSevenData) { try plan.write(to: output, password: fixture.password) }
+    plan.hideNames = true
+    let archive = try plan.write(to: output, password: fixture.password)
+    #expect(archive.namesHidden)
+    #expect(throws: ZipError.passwordRequired) { try ArchiveFile(output) }
+    #expect(throws: ZipError.wrongPassword) { try ArchiveFile(output, password: ArchivePassword(UUID().uuidString)) }
+    let target = fixture.folder.appendingPathComponent("selected")
+    try ArchiveFile(output, password: fixture.password).extract(["空文件"], to: target)
+    #expect(try Data(contentsOf: target.appendingPathComponent("空文件")).isEmpty)
+}
+
+@Test func damagedSevenMemberCannotBeDelivered() async throws {
+    let fixture = try EncryptedFixture(format: .sevenZip)
+    defer { try? FileManager.default.removeItem(at: fixture.folder) }
+    let folder = fixture.folder.appendingPathComponent("文档")
+    try fixture.contents.write(to: folder.appendingPathComponent("第二份.txt"))
+    var plan = try PackagePlan([folder])
+    plan.format = .sevenZip
+    plan.encrypt = true
+    plan.hideNames = true
+    let url = fixture.folder.appendingPathComponent("damaged.7z")
+    let original = try plan.write(to: url, password: fixture.password)
+    // 两个独立的随机数据块。翻转第二块内的字节，保留可验证的头部与第一块。
+    var bytes = try Data(contentsOf: url)
+    try #require(bytes.count > 480 * 1024)
+    bytes[400 * 1024] ^= 1
+    try bytes.write(to: url, options: .atomic)
+    let damaged = try ArchiveFile(url, password: fixture.password)
+    let rows = damaged.members.filter { $0.size > 0 }
+    let path = try #require(rows.last?.path)
+    let target = fixture.folder.appendingPathComponent("out")
+    #expect(throws: ZipError.changed) { try original.extract([path], to: target) }
+    #expect(throws: ZipError.invalid) { try damaged.extract([path], to: target) }
+    #expect(throws: ZipError.invalid) { try damaged.extract(["文档"], to: target) }
+    #expect(throws: ZipError.invalid) { try damaged.prepare([path], beside: target) }
+    let exports = ExportPlan(rows: rows, indexes: IndexSet(rows.indices))
+    let writer = ExportWriter(zip: damaged, plan: exports)
+    let first = try #require(exports.items[0])
+    await #expect(throws: ZipError.invalid) { try await writer.write(first, to: target) }
+    #expect(!FileManager.default.fileExists(atPath: target.path))
+    #expect(try !FileManager.default.contentsOfDirectory(atPath: fixture.folder.path).contains(where: Staging.isDirectoryName))
+}
+
 @Test func encryptedZIPRejectsConflictingHeaders() throws {
     let fixture = try EncryptedFixture()
     defer { try? FileManager.default.removeItem(at: fixture.folder) }
@@ -126,8 +180,9 @@ private struct EncryptedFixture {
     #expect(throws: ZipError.invalid) { try ArchiveFile(fixture.url) }
 }
 
-@Test @MainActor func cancellingEncryptedOperationsAndClosingReleasesAccess() async throws {
-    let fixture = try EncryptedFixture()
+@Test(arguments: [OutputFormat.zip, .sevenZip])
+@MainActor func cancellingEncryptedOperationsAndClosingReleasesAccess(_ format: OutputFormat) async throws {
+    let fixture = try EncryptedFixture(format: format)
     defer { try? FileManager.default.removeItem(at: fixture.folder) }
     let target = fixture.folder.appendingPathComponent("cancelled")
     let task = Task {
