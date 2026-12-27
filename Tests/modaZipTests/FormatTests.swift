@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 import ZIPFoundation
 @testable import modaZip
@@ -126,6 +126,61 @@ func storedIntegrity(_ format: String) throws {
         #expect(throws: ZipError.self) { try corrupt.extract([path], to: target) }
         #expect(!FileManager.default.fileExists(atPath: target.path))
     }
+}
+
+// 用 RAR 7.30 的 -m0 -htb 生成，文件头仅含 BLAKE2sp。完好包和等长损坏包都必须在加载时拒绝。
+@Test func rar5RequiresCRCBeforeListing() throws {
+    let source = try fixture("blake-only", "rar")
+    #expect(throws: ZipError.missingRARChecksum) { try ArchiveFile(source) }
+    try withFolder { folder in
+        let damaged = folder.appendingPathComponent("damaged.rar")
+        var data = try Data(contentsOf: source)
+        let bytes = try #require(sampleFiles["项目/First.txt"])
+        let range = try #require(data.range(of: bytes))
+        data[range.lowerBound] ^= 1
+        try data.write(to: damaged)
+        #expect(throws: ZipError.missingRARChecksum) { try ArchiveFile(damaged) }
+    }
+}
+
+@Test @MainActor func rar5CRCFailureDiscardsEntireSelection() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appendingPathComponent("damaged.rar")
+    let path = "项目/Second.txt"
+    var data = try Data(contentsOf: fixture("ordinary", "rar"))
+    let bytes = try #require(sampleFiles[path])
+    let range = try #require(data.range(of: bytes))
+    data[range.lowerBound] ^= 1
+    try data.write(to: source)
+    let archive = try ArchiveFile(source)
+    let target = folder.appendingPathComponent("result")
+    #expect(throws: ZipError.invalid) { try archive.extract([path], to: target) }
+    #expect(throws: ZipError.invalid) { try archive.extract(Set(archive.members.map(\.path)), to: target) }
+    #expect(throws: ZipError.invalid) { try archive.prepare([path], beside: target) }
+
+    // Finder 先请求完好文件也要等整批验证。单独请求坏文件时，已有目标必须原样保留。
+    let existing = folder.appendingPathComponent("Second.txt")
+    let original = Data("existing".utf8)
+    try original.write(to: existing)
+    let rows = archive.members.filter { $0.path == "项目/First.txt" || $0.path == path }
+    try #require(rows.map(\.path) == ["项目/First.txt", path])
+    for index in rows.indices {
+        let workspace = Workspace()
+        let drag = FileDrag(zip: archive, workspace: workspace, rows: rows, indexes: IndexSet(index..<rows.count))
+        let provider = try #require(drag.provider(for: index))
+        let delegate = try #require(provider.delegate)
+        let name = delegate.filePromiseProvider(provider, fileNameForType: provider.fileType)
+        let destination = folder.appendingPathComponent(name)
+        let failure: Error? = await withCheckedContinuation { continuation in
+            delegate.filePromiseProvider(provider, writePromiseTo: destination) { continuation.resume(returning: $0) }
+        }
+        #expect(failure as? ZipError == .invalid)
+        #expect(!workspace.exporting)
+    }
+    #expect(try Data(contentsOf: existing) == original)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["Second.txt", "damaged.rar"])
 }
 
 @Test func volumeDetection() throws {

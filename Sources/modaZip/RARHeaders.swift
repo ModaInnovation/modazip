@@ -103,6 +103,8 @@ extension ArchiveInput {
                         index.checksums.append(header.dword(header.startIndex))
                         header = header.dropFirst(4)
                     } else {
+                        // 系统读取器可能跳过存储文件的 BLAKE2sp 校验。只有目录可以省略 CRC32。
+                        guard fileFlags & 1 != 0 else { throw ZipError.missingRARChecksum }
                         index.checksums.append(nil)
                     }
                     _ = try header.takeNumber() // 压缩参数

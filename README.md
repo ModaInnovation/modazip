@@ -6,6 +6,8 @@ Open a ZIP, 7z or RAR with ⌘O or drop it onto the window. Select a file in the
 
 7z and RAR are read-only and use the macOS system libarchive. Supported codecs depend on the OS version. Use single-volume, unencrypted archives. Solid 7z and RAR5 may require decoding other entries even when extracting one file. Legacy solid RAR and RAR archives missing the end header are unsupported.
 
+modaZip checks every RAR5 file for a CRC32 field before listing the archive. A missing CRC32 blocks the entire archive, including when a file has only a BLAKE2sp hash. Directory entries may omit CRC32.
+
 Use ⌘N to review files and folders before creating a ZIP. Selecting files directly or ticking individual paths overrides the preset and Git rules. Switching presets clears manual choices.
 
 Sensitive file detection uses names only. Review the included paths before sharing. ZIPs are unencrypted. Project ignore rules use /usr/bin/git with isolated configuration. Links and special files are excluded from packing. Archives containing symlinks, unsafe paths or name collisions are rejected. The limits are 20,000 items, 2 GiB of uncompressed data and 2 GiB per archive.

@@ -2,9 +2,9 @@ import Foundation
 import ModaAppCore
 import ZIPFoundation
 
-enum ZipError: LocalizedError {
+enum ZipError: LocalizedError, Equatable {
     case unsafePath(String), limit, changed, invalid, destination, ignore
-    case encrypted, multipart, unsupported, legacySolid, redirection
+    case encrypted, multipart, unsupported, legacySolid, missingRARChecksum, redirection
 
     var errorDescription: String? {
         switch self {
@@ -24,6 +24,9 @@ enum ZipError: LocalizedError {
             tr("暂不支持此格式，请选择单卷 ZIP、7z 或 RAR。", "Unsupported format. Choose a single-volume ZIP, 7z or RAR file.")
         case .legacySolid:
             tr("暂不支持旧版固实 RAR，请使用 RAR5 或非固实包。", "Legacy solid RAR archives are unsupported. Use RAR5 or a non-solid archive.")
+        case .missingRARChecksum:
+            tr("无法打开此 RAR5 压缩包。每个文件都需要 CRC32 校验值，仅有 BLAKE2sp 时无法验证。",
+               "Cannot open this RAR5 archive. Each file needs a CRC32 checksum. BLAKE2sp alone is unsupported.")
         case .redirection:
             tr("压缩包包含链接或文件重定向，无法安全解压。", "This archive contains links or file redirections and cannot be safely extracted.")
         case .destination:

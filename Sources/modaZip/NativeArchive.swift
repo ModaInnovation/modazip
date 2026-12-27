@@ -125,6 +125,8 @@ struct NativeArchive: Sendable {
             if let expected, position >= expected.checksums.count { throw ZipError.invalid }
             let member = try catalog.add(name, directory: directory, size: archive_entry_size(entry),
                                          crc: expected?.checksums[position])
+            // 即使系统读取器与块头对目录的判定不一致，也不能交付缺少校验值的 RAR 文件。
+            guard kind == .sevenZip || directory || member.crc != nil else { throw ZipError.invalid }
             var consumed = false
             try visit(member) { consume in
                 consumed = true
