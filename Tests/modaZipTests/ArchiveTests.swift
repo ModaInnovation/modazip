@@ -25,17 +25,21 @@ private func fixture(_ test: (URL, URL) throws -> Void) throws {
     try test(base, root)
 }
 
-@Test(arguments: Preset.allCases)
-func roundTrip(_ preset: Preset) throws {
+@Test(arguments: Preset.allCases, [false, true])
+func roundTrip(_ preset: Preset, _ encrypt: Bool) throws {
     try fixture { base, root in
         var plan = try PackagePlan([root])
+        plan.encrypt = encrypt
         plan.apply(preset)
+        #expect(plan.encrypt == encrypt)
         var expected = Set(samples.keys)
         if preset != .full { expected.subtract(["node_modules/lib", "dist/binary", "__MACOSX/junk"]) }
         if preset == .share { expected.subtract(sensitive.union([".git/HEAD", "src/local", "other.tmp"])) }
         let paths = Set(expected.map { "Demo/" + $0 })
         #expect(Set(plan.included.map(\.path)) == paths)
-        let zip = try plan.write(to: base.appendingPathComponent("out.zip"))
+        let password = encrypt ? try ZIPPassword(UUID().uuidString) : nil
+        let zip = try plan.write(to: base.appendingPathComponent("out.zip"), password: password)
+        #expect((zip.password != nil) == encrypt)
         #expect(Set(zip.members.map(\.path)) == paths)
         let output = base.appendingPathComponent("out")
         try zip.extract(paths, to: output)
@@ -43,6 +47,27 @@ func roundTrip(_ preset: Preset) throws {
         #expect(Set(files.filter { !output.appendingPathComponent($0).hasDirectoryPath }) == paths)
         for name in expected {
             #expect(try Data(contentsOf: output.appendingPathComponent("Demo/" + name)) == Data(samples[name]!.utf8))
+        }
+    }
+}
+
+@Test func encryptedSensitiveChoicesOverrideIgnoreRules() throws {
+    try fixture { base, root in
+        var plan = try PackagePlan([root])
+        plan.encrypt = true
+        plan.keepSensitive = true
+        let password = try ZIPPassword(UUID().uuidString)
+        let all = try plan.write(to: base.appendingPathComponent("keep.zip"), password: password)
+        let secrets = Set(sensitive.map { "Demo/" + $0 })
+        #expect(secrets.isSubset(of: Set(all.members.map(\.path))))
+        plan.apply(.share)
+        for source in plan.sources { plan.choices[source.path] = source.sensitive }
+        let only = try plan.write(to: base.appendingPathComponent("only.zip"), password: password)
+        #expect(Set(only.members.map(\.path)) == secrets)
+        let output = base.appendingPathComponent("selected")
+        try only.extract(["Demo"], to: output)
+        for key in sensitive {
+            #expect(try Data(contentsOf: output.appendingPathComponent("Demo/" + key)) == Data(samples[key]!.utf8))
         }
     }
 }

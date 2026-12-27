@@ -95,7 +95,7 @@ struct Source: Identifiable, Sendable {
         return Set(data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) })
     }
 
-    func append(to archive: Archive) throws {
+    func withValidatedFile(beside archive: URL, _ body: (FileHandle) throws -> Void) throws {
         let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK)
         guard descriptor >= 0 else { throw ZipError.changed }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
@@ -106,7 +106,7 @@ struct Source: Identifiable, Sendable {
                   metadata.st_dev == current.st_dev, metadata.st_ino == current.st_ino else { throw ZipError.changed }
             // 输出位置恰好是清单中的空目录时，创建本次暂存目录会改变它的大小和时间。
             if directory {
-                let scratch = archive.url.deletingLastPathComponent()
+                let scratch = archive.deletingLastPathComponent()
                 if scratch.deletingLastPathComponent().path == url.path,
                    try FileManager.default.contentsOfDirectory(atPath: url.path) == [scratch.lastPathComponent] { return }
             }
@@ -116,14 +116,20 @@ struct Source: Identifiable, Sendable {
             }
         }
         try validate()
-        try archive.addEntry(with: directory ? path + "/" : path, type: directory ? .directory : .file,
-                             uncompressedSize: size, permissions: directory ? 0o700 : 0o600,
-                             compressionMethod: .deflate, bufferSize: 65536) { _, count in
-            try Task.checkCancellation()
-            if count == 0 { return Data() }
-            guard let data = try file.read(upToCount: count), data.count == count else { throw ZipError.changed }
-            return data
-        }
+        try body(file)
         try validate()
+    }
+
+    func append(to archive: Archive) throws {
+        try withValidatedFile(beside: archive.url) { file in
+            try archive.addEntry(with: directory ? path + "/" : path, type: directory ? .directory : .file,
+                                 uncompressedSize: size, permissions: directory ? 0o700 : 0o600,
+                                 compressionMethod: .deflate, bufferSize: 65536) { _, count in
+                try Task.checkCancellation()
+                if count == 0 { return Data() }
+                guard let data = try file.read(upToCount: count), data.count == count else { throw ZipError.changed }
+                return data
+            }
+        }
     }
 }

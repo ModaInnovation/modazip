@@ -42,6 +42,7 @@ struct PackagePlan: Sendable {
     let sources: [Source]
     private(set) var preset: Preset = .share
     var keepSensitive = false
+    var encrypt = false
     var excluded = Set(Filter.allCases)
     var choices = [String: Bool]()
 
@@ -70,25 +71,33 @@ struct PackagePlan: Sendable {
 
     var included: [Source] { sources.filter(includes) }
 
-    func write(to destination: URL) throws -> ArchiveFile {
+    func write(to destination: URL, password: ZIPPassword? = nil) throws -> ArchiveFile {
         let files = included
         guard !files.isEmpty else { throw ZipError.invalid }
-        let members = try staged(at: destination) { payload in
-            let archive = try Archive(url: payload, accessMode: .create)
-            var remaining = Paths.maxBytes
-            for source in files {
-                try Task.checkCancellation()
-                guard source.size <= remaining else { throw ZipError.limit }
-                remaining -= source.size
-                try source.append(to: archive)
+        guard encrypt == (password != nil) else { throw ZipError.passwordRequired }
+        var remaining = Paths.maxBytes
+        for source in files {
+            guard source.size <= remaining else { throw ZipError.limit }
+            remaining -= source.size
+        }
+        var archive = try staged(at: destination) { payload in
+            if let password {
+                try writeEncrypted(files, to: payload, password: password)
+            } else {
+                let zip = try Archive(url: payload, accessMode: .create)
+                for source in files {
+                    try Task.checkCancellation()
+                    try source.append(to: zip)
+                }
             }
             guard chmod(payload.path, 0o600) == 0 else { throw ZipError.destination }
-            let verified = try ArchiveFile(payload).members
-            guard verified.count == files.count, zip(verified, files).allSatisfy({
+            let verified = try ArchiveFile(payload, password: password, verifyAll: encrypt)
+            guard verified.members.count == files.count, zip(verified.members, files).allSatisfy({
                 $0.path == $1.path && $0.directory == $1.directory && $0.size == $1.size
             }) else { throw ZipError.invalid }
             return verified
         }
-        return ArchiveFile(url: destination, members: members)
+        try archive.published(at: destination)
+        return archive
     }
 }
