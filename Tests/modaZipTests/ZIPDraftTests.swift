@@ -260,15 +260,19 @@ func zipEditPreservesUnicodeBytes(_ encrypted: Bool, _ decomposed: Bool) throws 
     workspace.edit(f.archive, selected: "资料/甲", folder: "")
     let editor = try #require(workspace.editor)
     #expect(editor.prefix == "资料/")
+    #expect(workspace.updateBlocker == nil)
     workspace.applyEdit(.add(f.input, "资料/新增"))
+    #expect(workspace.updateBlocker != nil)
     await workspace.job?.value
     workspace.saveEdits(as: f.url)
     await workspace.job?.value
     #expect(workspace.issue != nil && workspace.editor?.draft.dirty == true)
+    #expect(workspace.updateBlocker != nil)
     try f.checkOriginal()
     workspace.saveEdits(as: copy)
     await workspace.job?.value
     #expect(workspace.issue == nil && workspace.editor == nil)
+    #expect(workspace.updateBlocker == nil)
     let saved = try #require(workspace.archive?.zip)
     #expect(saved.url == copy)
     let output = f.base.appendingPathComponent("check")

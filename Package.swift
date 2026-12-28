@@ -26,6 +26,7 @@ let package = Package(
                 .product(name: "ModaDesign", package: "ModaKit"),
                 .product(name: "ModaAppCore", package: "ModaKit"),
                 .product(name: "ModaDiagnostics", package: "ModaKit"),
+                .product(name: "ModaUpdate", package: "ModaKit"),
             ]
         ),
         .testTarget(name: "modaZipTests", dependencies: ["modaZip", "ZIPFoundation"],

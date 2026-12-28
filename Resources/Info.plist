@@ -2,13 +2,30 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleDisplayName</key><string>modaZip</string>
     <key>CFBundleExecutable</key><string>modaZip</string>
+    <key>CFBundleIconFile</key><string>modaZip.icns</string>
     <key>CFBundleIdentifier</key><string>com.modainnovation.modazip</string>
     <key>CFBundleName</key><string>modaZip</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSDesktopFolderUsageDescription</key><string>modaZip reads the files you select on your Desktop and saves archives or extracted files there when you choose it as the destination.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>modaZip reads the files you select in Documents and saves archives or extracted files there when you choose it as the destination.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>modaZip reads the files you select in Downloads and saves archives or extracted files there when you choose it as the destination.</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUEnableSystemProfiling</key><false/>
+    <key>SUFeedURL</key><string>https://modainnovation.com/modazip/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>wVLXp7yTv1m0HczPfq9xL57htRr86P04o7dj8Ang9o8=</string>
+    <key>SURequireFeedBundleIdentifier</key><true/>
+    <key>SURequireSignedFeed</key><true/>
+    <key>SUScheduledCheckInterval</key><integer>86400</integer>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
     <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string></array>
     <key>CFBundleDocumentTypes</key>
     <array>
