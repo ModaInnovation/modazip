@@ -1,21 +1,30 @@
 import ModaAppCore
 import ModaDesign
 import ModaDiagnostics
+import ModaUpdate
 import SwiftUI
 import UniformTypeIdentifiers
 
 @main
 struct ModaZipApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var settingsPage = SettingsPage.general
 
     var body: some Scene {
         Window("modaZip", id: "archive") {
-            WorkspaceView(model: delegate.model)
+            WorkspaceView(model: delegate.model, settingsPage: $settingsPage)
                 .frame(minWidth: 820, minHeight: 530)
                 .appLocale().modaAppearance()
         }
         .defaultSize(width: 1000, height: 630)
         .commands {
+            CommandGroup(after: .appInfo) {
+                UpdateCommand(page: $settingsPage)
+            }
+            CommandGroup(replacing: .help) {
+                Link(tr("访问 modaZip 官网", "Visit the modaZip Website"), destination: ProductLinks.website)
+                Link(tr("反馈问题…", "Send Feedback…"), destination: ProductLinks.feedback)
+            }
             CommandGroup(replacing: .newItem) {
                 Button(tr("打开压缩包…", "Open Archive…")) { delegate.model.choose(create: false) }
                     .keyboardShortcut("o")
@@ -23,7 +32,8 @@ struct ModaZipApp: App {
                     .keyboardShortcut("n")
             }
         }
-        Settings { Preferences().appLocale().modaAppearance() }
+        Settings { Preferences(page: $settingsPage).appLocale().modaAppearance() }
+            .defaultSize(width: 780, height: 580)
     }
 }
 
@@ -33,6 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ModaAppearancePreference.shared.applyToApplication()
+        let updates = UpdateCenter.shared
+        updates.onEvent = DiagnosticCenter.shared.updateEventHandler()
+        updates.updateBlocker = { [weak self] in self?.model.updateBlocker }
+        updates.start()
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -83,6 +97,16 @@ final class Workspace {
     var plan: PackagePlan?
     var result: URL?
     var issue: String?
+
+    var updateBlocker: String? {
+        if job != nil || exporting || !browserTasks.isEmpty {
+            return tr("请等当前操作完成后再更新。", "Wait for the current operation to finish before updating.")
+        }
+        if editor?.draft.dirty == true {
+            return tr("请先保存或放弃 ZIP 更改。", "Save or discard your ZIP changes before updating.")
+        }
+        return nil
+    }
 
     @discardableResult
     func track(_ action: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
@@ -289,6 +313,8 @@ final class Workspace {
 
 private struct WorkspaceView: View {
     let model: Workspace
+    @Binding var settingsPage: SettingsPage
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(spacing: 0) {
@@ -301,7 +327,13 @@ private struct WorkspaceView: View {
                     Label(archive.zip.url.lastPathComponent, systemImage: archive.zip.password == nil ? "doc.zipper" : "lock.fill")
                         .lineLimit(1).truncationMode(.middle).help(archive.zip.url.path)
                 }
-                SettingsLink { Image(systemName: "gearshape") }.help(tr("设置", "Settings"))
+                ModaUpdatePill {
+                    settingsPage = .updates
+                    openSettings()
+                }
+                SettingsLink { Image(systemName: "gearshape") }
+                    .accessibilityLabel(tr("设置", "Settings"))
+                    .help(tr("设置", "Settings"))
             }
             .buttonStyle(ActionStyle()).padding(14).disabled(model.job != nil)
             Divider()
@@ -334,7 +366,9 @@ private struct WorkspaceView: View {
                     Composer(plan: plan, save: model.save)
                 } else {
                     ContentUnavailableView {
-                        Image(systemName: "doc.zipper").font(.system(size: 46)).foregroundStyle(ModaTheme.accent)
+                        Image(nsImage: NSApp.applicationIconImage)
+                            .resizable().scaledToFit().frame(width: 88, height: 88)
+                            .accessibilityHidden(true)
                         Text(tr("拖入压缩包或项目文件夹", "Drop an archive or project folder"))
                     } description: {
                         Text(tr("浏览 ZIP、7z 和 RAR，或检查打包清单后创建 ZIP、7z。",
@@ -378,29 +412,5 @@ private struct WorkspaceWindow: NSViewRepresentable {
         @objc private func windowWillClose(_ notification: Notification) {
             model?.closeDocument(window: notification.object as? NSWindow)
         }
-    }
-}
-
-private struct Preferences: View {
-    @State private var feedback = false
-
-    var body: some View {
-        let title = tr("诊断与反馈", "Diagnostics & Feedback")
-        ModaSettingsContainer(productSuffix: "Zip", items: [
-            .init(id: false, title: tr("通用"), symbol: "gearshape"),
-            .init(id: true, title: tr("反馈", "Feedback"), symbol: "bubble.left", group: .system),
-        ], selection: $feedback, pageTitle: feedback ? title : tr("通用")) {
-            if feedback {
-                ModaDiagnosticsSection(config: FeedbackConfig(
-                    appName: "modaZip", issueURL: URL(string: "https://github.com/ModaInnovation/modazip/issues/new")!,
-                    supportEmail: FeedbackConfig.defaultSupportEmail))
-            } else {
-                ModaSettingsSection(tr("外观与语言", "Appearance & Language")) {
-                    ModaAppearanceRow()
-                    ModaSettingsDivider()
-                    ModaLanguageRow()
-                }
-            }
-        }.frame(minWidth: 720, idealWidth: 760, minHeight: 480, idealHeight: 520)
     }
 }

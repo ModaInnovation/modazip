@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "modaZip";
+"NSDesktopFolderUsageDescription" = "modaZip 会读取你在桌面上选择的文件，并在你选择桌面作为目标时保存压缩包或解压出的文件。";
+"NSDocumentsFolderUsageDescription" = "modaZip 会读取你在文稿中选择的文件，并在你选择文稿作为目标时保存压缩包或解压出的文件。";
+"NSDownloadsFolderUsageDescription" = "modaZip 会读取你在下载目录中选择的文件，并在你选择该目录作为目标时保存压缩包或解压出的文件。";

@@ -1,14 +1,69 @@
 name: macOS
-on: [pull_request, workflow_dispatch]
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+    # 只改 README 的 PR 不占用 macOS 跑机；合并到 main 后照常完整测试。
+    paths-ignore: ['README*.md']
+  workflow_dispatch:
+  release:
+    types: [released]
+
 permissions:
   contents: read
+  actions: read
+
+# 锁定至 ModaInnovation/.github main 合并提交 SHA，确保工作流与共享脚本版本一致。
+# MODA_MAC_RUNNER 为自托管虚拟机标签，用于 main、标签和本仓库分支的 PR；删除该变量即切回 GitHub 托管机。fork 的 PR 始终用托管机。
 jobs:
-  test:
-    runs-on: >-
-      ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository ||
-           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-          && vars.MODA_MAC_RUNNER || 'xcode-27' }}
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - run: swift test
-      - run: ./build.sh
+  ci:
+    if: github.ref_type != 'tag' && github.event_name != 'release'
+    uses: ModaInnovation/.github/.github/workflows/macos-ci.yml@3007776386777de278ef464d6ec704589088439d
+    with:
+      runs_on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && vars.MODA_MAC_RUNNER || 'xcode-27' }}
+      developer_dir: /Applications/Xcode_27.3.0.app/Contents/Developer
+      build_mode: swiftpm
+      test_command: swift test
+      compile_script: Scripts/compile.sh
+      post_bundle_script: Scripts/bundle.sh
+      expected_feed_url: https://modainnovation.com/modazip/releases/latest/download/appcast.xml
+      infra_ref: 3007776386777de278ef464d6ec704589088439d
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository_id == '1513781711'
+    permissions:
+      contents: write
+      actions: write
+    uses: ModaInnovation/.github/.github/workflows/macos-release.yml@3007776386777de278ef464d6ec704589088439d
+    with:
+      runs_on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && vars.MODA_MAC_RUNNER || 'xcode-27' }}
+      developer_dir: /Applications/Xcode_27.3.0.app/Contents/Developer
+      build_mode: swiftpm
+      test_command: swift test
+      compile_script: Scripts/compile.sh
+      post_bundle_script: Scripts/bundle.sh
+      keychain_base64_secret: MODAZIP_KEYCHAIN_BASE64
+      keychain_password_secret: MODAZIP_KEYCHAIN_PASSWORD
+      sparkle_private_key_secret: SPARKLE_PRIVATE_KEY
+      signing_cert_sha256: '5A:46:05:07:17:A7:9A:C3:C7:4C:25:8C:41:6A:E5:B5:59:A9:AE:37:42:8F:E0:6D:0A:A0:69:67:D5:67:B9:44'
+      require_signing_cert_sha256: true
+      require_r2_upload: true
+      release_notes: |-
+        ${{ github.ref_name == 'v0.1.0' && 'Browse ZIP, 7z and RAR archives, preview files and extract just what you need. Edit ZIPs and create encrypted ZIP or 7z archives, including split 7z volumes.
+
+        浏览 ZIP、7z 和 RAR 压缩包，预览文件并按需解压。支持编辑 ZIP，创建加密 ZIP 或 7z 压缩包，以及 7z 分卷。' || '' }}
+      infra_ref: 3007776386777de278ef464d6ec704589088439d
+    secrets: inherit
+
+  verify-downloads:
+    needs: release
+    # 本机签名由发布事件触发校验，工作流内发布则在发布任务成功后直接校验。
+    if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'release') }}
+    permissions:
+      contents: read
+    uses: ModaInnovation/.github/.github/workflows/macos-verify-distribution.yml@3007776386777de278ef464d6ec704589088439d
+    with:
+      extra_download_urls: 'https://modainnovation.com/modazip/download'
+      infra_ref: 3007776386777de278ef464d6ec704589088439d

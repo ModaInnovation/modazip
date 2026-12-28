@@ -1,0 +1,4 @@
+"CFBundleDisplayName" = "modaZip";
+"NSDesktopFolderUsageDescription" = "modaZip reads the files you select on your Desktop and saves archives or extracted files there when you choose it as the destination.";
+"NSDocumentsFolderUsageDescription" = "modaZip reads the files you select in Documents and saves archives or extracted files there when you choose it as the destination.";
+"NSDownloadsFolderUsageDescription" = "modaZip reads the files you select in Downloads and saves archives or extracted files there when you choose it as the destination.";
