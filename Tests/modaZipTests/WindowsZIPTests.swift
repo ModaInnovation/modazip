@@ -9,31 +9,31 @@ private func scratch() throws -> URL {
     return url
 }
 
-// 用独立的 CP936、CP437 字节替换同长占位符，同时改写本地头和中央目录。nil 表示保留有标志的 UTF-8。
-private func legacyZIP(_ url: URL, names: [[UInt8]?]) throws {
+// 用独立的 CP936、CP437 字节替换同长占位符，同时改写本地头和中央目录。marked 保留 UTF-8 标志。
+private func legacyZIP(_ url: URL, names: [[UInt8]], marked: Set<Int> = []) throws {
     let archive = try Archive(url: url, accessMode: .create)
     for (index, bytes) in names.enumerated() {
-        if let bytes, bytes.last == UInt8(ascii: "/") {
+        if bytes.last == UInt8(ascii: "/") {
             let name = String(repeating: "x", count: bytes.count - 1) + "/"
             try archive.addEntry(with: name, type: .directory, uncompressedSize: Int64(0)) { _, _ in Data() }
             continue
         }
-        let name = bytes.map { String(repeating: "x", count: $0.count) } ?? "漏.txt"
+        let name = String(repeating: "x", count: bytes.count)
         let data = index == 1 ? Data() : Data([UInt8(index), 0, 255])
         try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(data.count)) { _, _ in data }
     }
     var data = try Data(contentsOf: url)
     var offset = Int(data.dword(data.count - 6))
-    for bytes in names {
+    for (index, bytes) in names.enumerated() {
         let length = data.word(offset + 28)
-        if let bytes {
-            try #require(length == bytes.count)
-            let local = Int(data.dword(offset + 42))
+        try #require(length == bytes.count)
+        let local = Int(data.dword(offset + 42))
+        if !marked.contains(index) {
             data[local + 7] &= ~8
             data[offset + 9] &= ~8
-            data.replaceSubrange((local + 30)..<(local + 30 + length), with: bytes)
-            data.replaceSubrange((offset + 46)..<(offset + 46 + length), with: bytes)
         }
+        data.replaceSubrange((local + 30)..<(local + 30 + length), with: bytes)
+        data.replaceSubrange((offset + 46)..<(offset + 46 + length), with: bytes)
         offset += 46 + length + data.word(offset + 30) + data.word(offset + 32)
     }
     try data.write(to: url)
@@ -108,18 +108,30 @@ private let ambiguous: [UInt8] = [0xc2, 0xa9] + Array(".txt".utf8) // UTF-8 的 
     #expect(workspace.archive?.zip.members.last?.path == "©.txt")
 }
 
-@MainActor @Test(arguments: [false, true])
-func windowsDistinctDirectoriesNeverShareExports(_ nested: Bool) async throws {
+@Test func windowsMixedEntriesShareASCIIDirectories() throws {
+    let base = try scratch()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let url = base.appendingPathComponent("common.zip")
+    let names = [Array("a/b/".utf8) + [0x82], Array("a/b/甲".utf8)]
+    try legacyZIP(url, names: names, marked: [1])
+    let zip = try ArchiveFile(url)
+    #expect(zip.nameEncoding == .automatic)
+    #expect(zip.members.map(\.path) == ["a/b/é", "a/b/甲"])
+}
+
+@MainActor @Test(arguments: [false, true], [false, true])
+func windowsDistinctDirectoriesNeverShareExports(_ nested: Bool, _ marked: Bool) async throws {
     let base = try scratch()
     defer { try? FileManager.default.removeItem(at: base) }
     let url = base.appendingPathComponent("siblings.zip")
     let parent = nested ? "a/b/" : ""
     // C3 A9 既是 UTF-8 的 é，也是 GBK 的「茅」。A8 A6 是 GBK 的 é。
     let left = Array(parent.utf8) + [0xc3, 0xa9, 47]
-    let right = Array(parent.utf8) + [0xa8, 0xa6, 47]
+    let right = marked ? left : Array(parent.utf8) + [0xa8, 0xa6, 47]
     var names = [left + Array("one.txt".utf8), right + Array("two.txt".utf8)]
     if nested { names.insert(right, at: 0) }
-    try legacyZIP(url, names: names)
+    let utf8: Set<Int> = nested ? [0, 2] : [1]
+    try legacyZIP(url, names: names, marked: marked ? utf8 : [])
     let original = try Data(contentsOf: url)
     #expect(throws: ZipError.self) { try ArchiveFile(url) }
 
@@ -132,6 +144,7 @@ func windowsDistinctDirectoriesNeverShareExports(_ nested: Bool) async throws {
     await workspace.job?.value
     let index = try #require(workspace.archive)
     #expect(offered && index.zip.nameEncoding == .gbk)
+    #expect(throws: ZipError.self) { try index.zip.changingEncoding(to: .automatic) }
     let all = base.appendingPathComponent("all")
     try index.zip.extract(Set(index.rows.map(\.path)), to: all)
     let expected = [(parent + "茅", "one.txt", nested ? Data() : Data([0, 0, 255])),
@@ -229,7 +242,7 @@ func windowsDistinctDirectoriesNeverShareExports(_ nested: Bool) async throws {
     let base = try scratch()
     defer { try? FileManager.default.removeItem(at: base) }
     let url = base.appendingPathComponent("unsafe.zip")
-    try legacyZIP(url, names: [ambiguous, nil])
+    try legacyZIP(url, names: [ambiguous, Array("漏.txt".utf8)], marked: [1])
     let zip = try ArchiveFile(url)
     #expect(zip.members.map(\.path) == ["©.txt", "漏.txt"])
     #expect(throws: ZipError.unsafePath("漏.txt")) { try zip.changingEncoding(to: .gbk) }

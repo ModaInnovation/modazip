@@ -74,13 +74,25 @@ enum ZipError: LocalizedError, Equatable {
 
 private struct ZIPNameCollision: Error {}
 
+struct ZIPNameSource: Equatable {
+    let bytes: Data
+    let guessed: Bool
+
+    // ASCII 父目录不依赖编码，即使同一条目中的其他部分需要猜码。
+    func components() -> [ZIPNameSource] {
+        bytes.split(separator: UInt8(ascii: "/"), maxSplits: 48).map { part in
+            ZIPNameSource(bytes: Data(part), guessed: guessed && part.contains { $0 >= 128 })
+        }
+    }
+}
+
 struct Paths {
     static let maxCount = 20_000
     static let maxBytes: Int64 = 2 << 30
     private var names = Set<String>()
-    private var prefixes = [String: (path: String, source: [UInt8]?)]()
+    private var prefixes = [String: (path: String, source: ZIPNameSource?)]()
 
-    mutating func add(_ path: String, directory: Bool, zipName: Data? = nil) throws {
+    mutating func add(_ path: String, directory: Bool, zipName: ZIPNameSource? = nil) throws {
         guard names.count < Self.maxCount else { throw ZipError.limit }
         let parts = path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
         guard path.utf8.count <= 900, parts.count <= 48,
@@ -88,8 +100,8 @@ struct Paths {
               !path.utf8.contains(UInt8(ascii: "\\")), !path.utf8.contains(UInt8(ascii: ":")) else {
             throw ZipError.unsafePath(path)
         }
-        // 按层核对原始字节，隐式目录也不能合并。Unicode 扩展新增的层级没有对应的原始片段。
-        let sources = zipName?.split(separator: UInt8(ascii: "/"), maxSplits: 48)
+        let sources = zipName?.components()
+        if let sources, sources.count != parts.count { throw ZipError.unsafePath(path) }
         var prefix = ""
         for (index, bytes) in parts.enumerated() {
             let part = String(decoding: bytes, as: UTF8.self)
@@ -98,13 +110,10 @@ struct Paths {
             let key = prefix.lowercased()
             let folder = directory || index < parts.count - 1
             if folder { prefix += "/" }
-            let source = sources.flatMap { parts -> [UInt8]? in
-                let count = folder && !directory ? parts.count - 1 : parts.count
-                return index < count ? Array(parts[index]) : nil
-            }
+            let source = sources?[index]
             if let previous = prefixes[key] {
                 guard previous.source == source else {
-                    if bytes.contains(where: { $0 >= 128 }) { throw ZIPNameCollision() }
+                    if previous.source?.guessed == true || source?.guessed == true { throw ZIPNameCollision() }
                     throw ZipError.unsafePath(path)
                 }
                 guard previous.path == prefix else { throw ZipError.unsafePath(path) }
@@ -261,7 +270,8 @@ struct ArchiveCatalog {
     private var remaining = Paths.maxBytes
     private(set) var members = [Member]()
 
-    mutating func add(_ name: String, directory: Bool, size: Int64, crc: UInt32?, zipName: Data? = nil) throws -> Member {
+    mutating func add(_ name: String, directory: Bool, size: Int64, crc: UInt32?,
+                      zipName: ZIPNameSource? = nil) throws -> Member {
         let path = directory && name.hasSuffix("/") ? String(name.dropLast()) : name
         try paths.add(path, directory: directory, zipName: zipName)
         guard size >= 0, !directory || size == 0 else { throw ZipError.invalid }
@@ -370,7 +380,7 @@ struct ArchiveFile: Sendable {
 
     // ZIPFoundation 没有公开中央目录的 Unicode 路径扩展字段，按相同顺序逐项核对。
     private static func path(for entry: Entry, in file: FileHandle, encoding: ZIPNameEncoding,
-                             hasUnmarkedNames: inout Bool) throws -> (path: String, raw: Data) {
+                             hasUnmarkedNames: inout Bool) throws -> (path: String, source: ZIPNameSource) {
         guard let header = try file.read(upToCount: 46), header.count == 46,
               header.dword(0) == 0x02014b50 else { throw ZipError.invalid }
         let nameLength = header.word(28)
@@ -383,7 +393,7 @@ struct ArchiveFile: Sendable {
         guard entry.path(using: .isoLatin1).data(using: .isoLatin1) == name else { throw ZipError.changed }
         if header.word(8) & 0x0800 != 0 {
             guard let utf8 = String(validating: name, as: UTF8.self) else { throw ZipError.invalid }
-            return (utf8, name)
+            return (utf8, ZIPNameSource(bytes: name, guessed: false))
         }
         let nameCRC = name.crc32(checksum: 0)
         var offset = nameLength
@@ -394,13 +404,16 @@ struct ArchiveFile: Sendable {
             guard offset + size <= end else { throw ZipError.invalid }
             if tag == 0x7075, size > 5, body[offset] == 1, body.dword(offset + 1) == nameCRC,
                let unicode = String(validating: body[(offset + 5)..<(offset + size)], as: UTF8.self) {
-                return (unicode, name)
+                // 有效的 Unicode 扩展声明了完整路径，按它与 UTF-8 标记的路径逐层比对。
+                return (unicode, ZIPNameSource(bytes: Data(unicode.utf8), guessed: false))
             }
             offset += size
         }
-        if name.allSatisfy({ $0 < 128 }) { return (String(decoding: name, as: UTF8.self), name) }
+        if name.allSatisfy({ $0 < 128 }) {
+            return (String(decoding: name, as: UTF8.self), ZIPNameSource(bytes: name, guessed: false))
+        }
         hasUnmarkedNames = true
-        return (try encoding.decode(name), name)
+        return (try encoding.decode(name), ZIPNameSource(bytes: name, guessed: encoding == .automatic))
     }
 
     private static func read(_ url: URL, native: NativeArchive?, password: ArchivePassword?,
@@ -417,7 +430,7 @@ struct ArchiveFile: Sendable {
         var hasUnmarkedNames = false
         for entry in archive {
             try Task.checkCancellation()
-            let (name, raw) = try path(for: entry, in: records.file, encoding: encoding, hasUnmarkedNames: &hasUnmarkedNames)
+            let (name, source) = try path(for: entry, in: records.file, encoding: encoding, hasUnmarkedNames: &hasUnmarkedNames)
             guard entry.type != .symlink else { throw ZipError.unsafePath(name) }
             guard let size = Int64(exactly: entry.uncompressedSize), entry.compressedSize <= Paths.maxBytes else {
                 throw ZipError.limit
@@ -425,7 +438,7 @@ struct ArchiveFile: Sendable {
             let member: Member
             do {
                 member = try catalog.add(name, directory: entry.type == .directory, size: size,
-                                         crc: entry.checksum, zipName: raw)
+                                         crc: entry.checksum, zipName: source)
             } catch is ZIPNameCollision {
                 guard offerGBK, encoding == .automatic, hasUnmarkedNames else { throw ZipError.unsafePath(name) }
                 // 仅首次打开时尝试纠正，重新校验同一份 ZIP 的完整目录，成功后由用户确认。
