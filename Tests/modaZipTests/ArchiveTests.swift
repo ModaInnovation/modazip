@@ -320,6 +320,8 @@ func systemZipPaths(_ tool: String) throws {
         try write("资料/原名.txt", checksum: crc)
         let zip = try ArchiveFile(url)
         #expect(zip.members.first?.path == "资料/原名.txt")
+        #expect(try ArchiveFile(url, encoding: .gbk).members == zip.members)
+        #expect(zip.nameEncoding == nil)
         let output = base.appendingPathComponent("output")
         try zip.extract(["资料/原名.txt"], to: output)
         #expect(try Data(contentsOf: output.appendingPathComponent("资料/原名.txt")) == Data([42]))

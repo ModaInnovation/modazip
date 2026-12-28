@@ -203,6 +203,19 @@ final class Workspace {
         }) { self.show($0) }
     }
 
+    func changeEncoding(_ encoding: ZIPNameEncoding) {
+        guard let zip = archive?.zip, let previous = zip.nameEncoding, previous != encoding else { return }
+        run({ worker in
+            do {
+                return try await worker.perform { try BrowserIndex(zip.changingEncoding(to: encoding)) }
+            } catch {
+                // 保留上一次验证通过的列表和编码，丢弃选择、旧表格和未完成的文件承诺。
+                self.document = UUID()
+                throw error
+            }
+        }) { self.show($0) }
+    }
+
     private func show(_ archive: BrowserIndex) {
         document = UUID()
         plan = nil

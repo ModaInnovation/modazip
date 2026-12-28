@@ -4,6 +4,7 @@ import ZIPFoundation
 
 enum ZipError: LocalizedError, Equatable {
     case unsafePath(String), limit, changed, invalid, destination, ignore
+    case nameEncoding(ZIPNameEncoding)
     case encrypted, multipart, unsupported, legacySolid, missingRARChecksum, redirection
     case passwordRequired, wrongPassword, passwordFormat, filesRequired, noSevenData
     case missingVolume(String), shortVolume(String, String?), volumeGroup, volumeData, volumeLimit, volumeSize
@@ -18,6 +19,9 @@ enum ZipError: LocalizedError, Equatable {
             tr("文件已更改或无法读取，请重新选择。", "A file changed or is unreadable. Select it again.")
         case .invalid:
             tr("压缩包损坏或压缩方式不受支持。", "Damaged archive or unsupported compression method.")
+        case .nameEncoding(let encoding):
+            tr("部分文件名无法用\(encoding.title)读取。请尝试其他文件名编码。",
+               "Some file names can’t be read using \(encoding.title). Try another file name encoding.")
         case .encrypted:
             tr("暂不支持此加密方式。请选择使用同一密码的 AES-256 ZIP 或 7z 压缩包。",
                "Unsupported encryption. Choose an AES-256 ZIP or 7z archive with one password.")
@@ -256,6 +260,8 @@ struct ArchiveCatalog {
 struct ArchiveFile: Sendable {
     private(set) var url: URL
     let members: [Member]
+    private(set) var nameEncoding: ZIPNameEncoding?
+    private var zipInfo: stat?
     private var native: NativeArchive?
     private var volumes: SevenVolumes?
     var extractionName: String { (volumes?.base ?? url).deletingPathExtension().lastPathComponent }
@@ -269,7 +275,7 @@ struct ArchiveFile: Sendable {
     }
 
     init(_ url: URL, password: ArchivePassword? = nil, verifyAll: Bool = false,
-         volumes snapshot: SevenVolumes? = nil) throws {
+         volumes snapshot: SevenVolumes? = nil, encoding: ZIPNameEncoding = .automatic) throws {
         self.password = password
         if SevenVolumes.matches(url) {
             let group = try snapshot ?? SevenVolumes(url)
@@ -298,11 +304,22 @@ struct ArchiveFile: Sendable {
             throw ZipError.changed
         }
         let probe = reader?.passwordProbe
-        members = try Self.read(url, native: reader, password: password) { member, read in
+        let listing = try Self.read(url, native: reader, password: password, encoding: encoding) { member, read in
             if !member.directory && (verifyAll || member.path == probe) {
                 try read { _ in }
             }
         }
+        members = listing.members
+        zipInfo = listing.unmarkedZIP
+        nameEncoding = zipInfo == nil ? nil : encoding
+    }
+
+    func changingEncoding(to encoding: ZIPNameEncoding) throws -> ArchiveFile {
+        guard let zipInfo else { throw ZipError.changed }
+        try ArchiveInput(url).verifyContent(zipInfo)
+        let updated = try ArchiveFile(url, encoding: encoding)
+        try ArchiveInput(url).verifyContent(zipInfo)
+        return updated
     }
 
     // ZIPFoundation 在加密或损坏的条目处可能结束迭代。核对末尾目录记录，避免展示残缺清单。
@@ -330,7 +347,8 @@ struct ArchiveFile: Sendable {
     }
 
     // ZIPFoundation 没有公开中央目录的 Unicode 路径扩展字段，按相同顺序逐项核对。
-    private static func path(for entry: Entry, in file: FileHandle) throws -> String {
+    private static func path(for entry: Entry, in file: FileHandle, encoding: ZIPNameEncoding,
+                             hasUnmarkedNames: inout Bool) throws -> String {
         guard let header = try file.read(upToCount: 46), header.count == 46,
               header.dword(0) == 0x02014b50 else { throw ZipError.invalid }
         let nameLength = header.word(28)
@@ -341,9 +359,8 @@ struct ArchiveFile: Sendable {
         }
         let name = body.prefix(nameLength)
         guard entry.path(using: .isoLatin1).data(using: .isoLatin1) == name else { throw ZipError.changed }
-        let utf8 = String(validating: name, as: UTF8.self)
         if header.word(8) & 0x0800 != 0 {
-            guard let utf8 else { throw ZipError.invalid }
+            guard let utf8 = String(validating: name, as: UTF8.self) else { throw ZipError.invalid }
             return utf8
         }
         let nameCRC = name.crc32(checksum: 0)
@@ -359,20 +376,25 @@ struct ArchiveFile: Sendable {
             }
             offset += size
         }
-        // 系统 ditto 和 zip 可能写入没有编码标志的 UTF-8，旧编码仍由库回退到 CP437。
-        return utf8 ?? entry.path
+        if name.allSatisfy({ $0 < 128 }) { return String(decoding: name, as: UTF8.self) }
+        hasUnmarkedNames = true
+        return try encoding.decode(name)
     }
 
     private static func read(_ url: URL, native: NativeArchive?, password: ArchivePassword?,
-                             visit: MemberVisitor) throws -> [Member] {
-        if let native { return try native.read(password: password, visit: visit) }
-        let records = try centralDirectory(ArchiveInput(url))
+                             encoding: ZIPNameEncoding, expected: stat? = nil,
+                             visit: MemberVisitor) throws -> (members: [Member], unmarkedZIP: stat?) {
+        if let native { return (try native.read(password: password, visit: visit), nil) }
+        let input = try ArchiveInput(url)
+        if let expected { try input.verifyContent(expected) }
+        let records = try centralDirectory(input)
         defer { try? records.file.close() }
         let archive = try Archive(url: url, accessMode: .read)
         var catalog = ArchiveCatalog()
+        var hasUnmarkedNames = false
         for entry in archive {
             try Task.checkCancellation()
-            let name = try path(for: entry, in: records.file)
+            let name = try path(for: entry, in: records.file, encoding: encoding, hasUnmarkedNames: &hasUnmarkedNames)
             guard entry.type != .symlink else { throw ZipError.unsafePath(name) }
             guard let size = Int64(exactly: entry.uncompressedSize), entry.compressedSize <= Paths.maxBytes else {
                 throw ZipError.limit
@@ -384,7 +406,8 @@ struct ArchiveFile: Sendable {
             }
         }
         guard catalog.members.count == records.count else { throw ZipError.invalid }
-        return catalog.members
+        try input.verify(input.info)
+        return (catalog.members, hasUnmarkedNames ? input.info : nil)
     }
 
     func extract(_ selection: Set<String>, to destination: URL) throws {
@@ -411,7 +434,8 @@ struct ArchiveFile: Sendable {
         }
         var matched = false
         var index = 0
-        let updated = try Self.read(url, native: native, password: password) { member, read in
+        let updated = try Self.read(url, native: native, password: password,
+                                    encoding: nameEncoding ?? .automatic, expected: zipInfo) { member, read in
             guard index < members.count, members[index] == member else { throw ZipError.changed }
             index += 1
             guard exactFile ? selection.contains(member.path) : member.isSelected(by: selection) else { return }
@@ -428,7 +452,7 @@ struct ArchiveFile: Sendable {
             try file.close()
             guard remaining == 0 else { throw ZipError.invalid }
         }
-        guard updated.count == members.count else { throw ZipError.changed }
+        guard updated.members.count == members.count else { throw ZipError.changed }
         guard matched else { throw ZipError.invalid }
         try Task.checkCancellation()
         return stage
