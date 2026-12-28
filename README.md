@@ -4,7 +4,7 @@ Run `swift test` and `./build.sh` with Xcode 27 on macOS, then open `.build/moda
 
 Open a ZIP, 7z or RAR with ⌘O or drop it onto the window. Select a file in the list or search results and press Space for Quick Look. Use ↑ and ↓ to switch files and Space or Esc to close. Drag files or folders to Finder to copy them with paths relative to their common parent, or use ⌘Return to extract into a new folder with full archive paths.
 
-Plain 7z and read-only RAR use macOS libarchive. Supported codecs depend on the OS version. Use single-volume archives. Solid 7z and RAR5 may require decoding other entries even when extracting one file. Encrypted RAR, legacy solid RAR and RAR archives missing the end header are unsupported.
+Plain single-volume 7z and read-only RAR use macOS libarchive. Supported codecs depend on the OS version. Solid 7z and RAR5 may require decoding other entries even when extracting one file. Encrypted or split RAR, legacy solid RAR and RAR archives missing the end header are unsupported.
 
 modaZip checks every RAR5 file for a CRC32 field before listing the archive. A missing CRC32 blocks the entire archive, including when a file has only a BLAKE2sp hash. Directory entries may omit CRC32.
 
@@ -14,7 +14,11 @@ The default is an unencrypted ZIP. Turn on **Encrypt contents** independently of
 
 7z creation uses non-solid LZMA2 and optional 7z AES-256. For archives containing only empty files or folders, enable name encryption to protect the header. Content encryption alone requires at least one nonempty file. Use one password for all nonempty files. Each needs a CRC32. Opening checks the header and the first nonempty file. Creation checks all files before publishing. Extraction, previews and Finder exports check the selected data before delivery.
 
-The signed app includes a short-lived helper for writing 7z and reading encrypted 7z. It uses the LZMA SDK (public domain) bundled with PLzmaSDK 1.6.2 (MIT). SwiftPM pins the source revision. The helper receives passwords and open file descriptors over a private socket and exits after each operation, releasing the SDK cache. No external archiver is required.
+For 7z, **Split into volumes** accepts a preset or a whole number of KiB or MiB (1 KiB to 2 GiB). Choose a new folder name. For example, choosing Project saves Project/Project.7z.001, Project/Project.7z.002 and so on. Creation needs temporary space for both the complete archive and the split copy. The entire folder appears in one step after validation. Existing targets are protected.
+
+Keep the numbered files together and open or drop any volume. modaZip reads across the volumes directly and checks all files before listing the archive. Split sets support the same three encryption options as single-volume 7z, with a maximum of 4,096 volumes and 2 GiB combined. If the last available volume is short, check both that file and the next number.
+
+The signed app includes a short-lived helper for writing 7z and reading encrypted or split 7z. It uses the LZMA SDK (public domain) bundled with PLzmaSDK 1.6.2 (MIT). SwiftPM pins the source revision. The helper receives passwords and open file descriptors over a private socket and exits after each operation, releasing the SDK cache. No external archiver is required.
 
 Encrypted ZIPs use WinZip AES-256. Bundled minizip-ng writes AE-1 and macOS libarchive verifies every file before saving. Opening an archive checks the password against the smallest file. Extraction, Quick Look and Finder exports verify all selected files before delivery. Use single-volume AE-1 or AE-2 archives with one password, UTF-8 paths, Store or Deflate, and ordinary directory entries. Mixed plaintext and encrypted files, ZipCrypto and split archives are unsupported.
 

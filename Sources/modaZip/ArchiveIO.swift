@@ -6,6 +6,7 @@ enum ZipError: LocalizedError, Equatable {
     case unsafePath(String), limit, changed, invalid, destination, ignore
     case encrypted, multipart, unsupported, legacySolid, missingRARChecksum, redirection
     case passwordRequired, wrongPassword, passwordFormat, filesRequired, noSevenData
+    case missingVolume(String), shortVolume(String, String?), volumeGroup, volumeData, volumeLimit, volumeSize
 
     var errorDescription: String? {
         switch self {
@@ -31,9 +32,27 @@ enum ZipError: LocalizedError, Equatable {
         case .noSevenData:
             tr("请选择至少一个非空文件，或开启文件名加密。", "Select a nonempty file or encrypt file names.")
         case .multipart:
-            tr("暂不支持分卷压缩包，请选择完整的单卷文件。", "Split archives are not supported. Choose a complete single-volume archive.")
+            tr("仅支持 7z 分卷，请选择单卷 ZIP 或 RAR。", "Only 7z volumes are supported. Choose a single-volume ZIP or RAR.")
+        case .volumeGroup:
+            tr("请选择同一文件夹中同组且编号连续的 7z 分卷。", "Choose consecutive volumes of one 7z archive in the same folder.")
+        case .missingVolume(let name):
+            tr("缺少分卷「\(name)」，请将它放回同一文件夹。", "Missing volume “\(name)”. Put it in the same folder.")
+        case .shortVolume(let name, let next):
+            if let next {
+                tr("分卷不完整，请检查「\(name)」是否被截断，或是否缺少「\(next)」。",
+                   "Incomplete set. Check for a truncated “\(name)” or missing “\(next)”.")
+            } else {
+                tr("分卷「\(name)」为空，请重新获取。", "Volume “\(name)” is empty. Replace it and try again.")
+            }
+        case .volumeData:
+            tr("7z 分卷已损坏、混入其他压缩包的分卷或压缩方式不受支持。",
+               "Damaged or mismatched 7z volumes, or unsupported compression method.")
+        case .volumeLimit:
+            tr("最多支持 4096 卷。创建时请增大每卷容量。", "Up to 4,096 volumes are supported. Increase the volume size when creating.")
+        case .volumeSize:
+            tr("请输入整数，每卷容量为 1 KiB 至 2 GiB。", "Enter a whole number from 1 KiB to 2 GiB.")
         case .unsupported:
-            tr("暂不支持此格式，请选择单卷 ZIP、7z 或 RAR。", "Unsupported format. Choose a single-volume ZIP, 7z or RAR file.")
+            tr("暂不支持此格式，请选择 ZIP、7z、RAR 或 7z 分卷。", "Choose a ZIP, 7z, RAR or numbered 7z volume.")
         case .legacySolid:
             tr("暂不支持旧版固实 RAR，请使用 RAR5 或非固实包。", "Legacy solid RAR archives are unsupported. Use RAR5 or a non-solid archive.")
         case .missingRARChecksum:
@@ -192,22 +211,36 @@ struct ArchiveFile: Sendable {
     private(set) var url: URL
     let members: [Member]
     private var native: NativeArchive?
+    private var volumes: SevenVolumes?
+    var extractionName: String { (volumes?.base ?? url).deletingPathExtension().lastPathComponent }
     let password: ArchivePassword?
     private(set) var namesHidden = false
 
     mutating func published(at destination: URL) throws {
         try native?.published(at: destination)
-        url = destination
+        try volumes?.moved(to: destination)
+        url = volumes?.first ?? destination
     }
 
-    init(_ url: URL, password: ArchivePassword? = nil, verifyAll: Bool = false) throws {
+    init(_ url: URL, password: ArchivePassword? = nil, verifyAll: Bool = false,
+         volumes snapshot: SevenVolumes? = nil) throws {
+        self.password = password
+        if SevenVolumes.matches(url) {
+            let group = try snapshot ?? SevenVolumes(url)
+            self.url = group.first
+            volumes = group
+            let reader = try SevenReader(.volumes(group), password: password)
+            try reader.verify(all: true)
+            members = reader.members
+            namesHidden = reader.namesHidden
+            return
+        }
         self.url = url
         if ArchiveFormat.isVolume(url) { throw ZipError.multipart }
         let reader = try NativeArchive(url)
         native = reader
-        self.password = password
         if let reader, reader.isSevenZip, let password {
-            let seven = try SevenReader(reader, password: password)
+            let seven = try SevenReader(.single(reader.checkedInput()), password: password)
             try seven.verify(all: verifyAll)
             members = seven.members
             namesHidden = seven.namesHidden
@@ -313,13 +346,19 @@ struct ArchiveFile: Sendable {
         try stage.publish(stage.root, to: destination)
     }
 
+    private func sevenInput() throws -> SevenInput? {
+        if let volumes { return .volumes(volumes) }
+        if let native, native.isSevenZip, password != nil { return .single(try native.checkedInput()) }
+        return nil
+    }
+
     func prepare(_ selection: Set<String>, beside destination: URL) throws -> Staging {
         try Task.checkCancellation()
         guard !selection.isEmpty else { throw ZipError.invalid }
         let exactFile = selection.count == 1 && members.contains { !$0.directory && selection.contains($0.path) }
         let stage = try Staging(beside: destination)
-        if let native, native.isSevenZip, let password {
-            let seven = try SevenReader(native, password: password)
+        if let input = try sevenInput() {
+            let seven = try SevenReader(input, password: password)
             guard seven.members == members, seven.namesHidden == namesHidden else { throw ZipError.changed }
             try seven.extract(selection, into: stage)
             return stage

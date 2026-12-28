@@ -2,6 +2,7 @@
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <vector>
 #include <../plzma_private.hpp>
 #include <../CPP/Common/MyCom.h>
@@ -12,7 +13,7 @@
 #include <../CPP/7zip/IPassword.h>
 using NWindows::NCOM::CPropVariant;
 
-static int requestFile(uint32_t index);
+static int requestFile(uint32_t index, Action action = File);
 
 // PLzmaSDK's Swift wrapper drops empty directories and does not expose link
 // attributes. Use the bundled SDK interfaces with app-owned descriptors only.
@@ -51,6 +52,49 @@ public:
     }
 };
 
+// Present the numbered files as a single seekable 7z stream. Only one volume
+// descriptor stays open, even for archives with thousands of small parts.
+class VolumeStream final : public IInStream, public CMyUnknownImp {
+    Z7_COM_UNKNOWN_IMP_2(IInStream, ISequentialInStream)
+    const std::vector<UInt64> ends;
+    UInt64 cursor = 0;
+    UInt32 current = UINT32_MAX;
+    int fd = -1;
+
+public:
+    explicit VolumeStream(const std::vector<UInt64> &offsets) : ends(offsets) {}
+    ~VolumeStream() { if (fd >= 0) close(fd); }
+
+    STDMETHOD(Read)(void *data, UInt32 size, UInt32 *done) noexcept override {
+        if (done) *done = 0;
+        if (!size || cursor >= ends.back()) return S_OK;
+        auto it = std::upper_bound(ends.begin(), ends.end(), cursor);
+        UInt32 index = (UInt32)(it - ends.begin());
+        if (current != index) {
+            if (fd >= 0) close(fd);
+            fd = requestFile(index, Volume);
+            if (fd < 0) return E_FAIL;
+            current = index;
+        }
+        UInt64 start = index ? ends[index - 1] : 0;
+        auto length = std::min<UInt64>(size, *it - cursor);
+        auto read = pread(fd, data, length, cursor - start);
+        if (read <= 0) return E_FAIL;
+        cursor += read;
+        if (done) *done = (UInt32)read;
+        return S_OK;
+    }
+
+    STDMETHOD(Seek)(Int64 offset, UInt32 origin, UInt64 *position) noexcept override {
+        if (origin > SEEK_END) return E_INVALIDARG;
+        UInt64 base = origin == SEEK_SET ? 0 : origin == SEEK_CUR ? cursor : ends.back();
+        if (offset < -(Int64)base || offset > INT64_MAX - (Int64)base) return E_INVALIDARG;
+        cursor = (Int64)base + offset;
+        if (position) *position = cursor;
+        return S_OK;
+    }
+};
+
 struct SourceItem {
     UString path;
     UInt64 size;
@@ -64,6 +108,7 @@ struct Seven final : IArchiveOpenCallback, IArchiveExtractCallback, IArchiveUpda
 public:
     CMyComPtr<IInArchive> reader;
     std::vector<SourceItem> sources;
+    std::vector<UInt64> volumeEnds;
     UString_Wipe password;
     AString path;
     bool hidden = false;
@@ -189,7 +234,10 @@ bool sevenWrite(Seven *s, int fd, bool hideNames) try {
 
 bool sevenOpen(Seven *s, int fd) try {
     if (CreateObject(&sevenID, &IID_IInArchive, (void **)&s->reader) != S_OK) return false;
-    CMyComPtr<IInStream> input = new Stream(dup(fd));
+    CMyComPtr<IInStream> input;
+    if (fd >= 0) input = new Stream(dup(fd));
+    else if (!s->volumeEnds.empty()) input = new VolumeStream(s->volumeEnds);
+    else return false;
     const UInt64 offset = 0;
     if (s->reader->Open(input, &offset, s) != S_OK) return false;
     CPropVariant errors;
@@ -229,12 +277,12 @@ bool sevenExtract(Seven *s, const uint32_t *indices, uint32_t count, bool extrac
     return s->reader->Extract(indices, count, !extract, s) == S_OK && s->completed == count;
 } catch (...) { return false; }
 
-static int requestFile(uint32_t index) {
+static int requestFile(uint32_t index, Action action) {
     Packet packet = {};
-    packet.action = File;
+    packet.action = action;
     packet.index = index;
     int fd = -1;
-    if (!transmit(0, &packet, -1) || !receivePacket(0, &packet, &fd) || packet.action != File) return -1;
+    if (!transmit(0, &packet, -1) || !receivePacket(0, &packet, &fd) || packet.action != action) return -1;
     return fd;
 }
 
@@ -262,8 +310,15 @@ int main() {
             case Write:
                 reply.success = fd >= 0 && sevenWrite(s, fd, command.hidden);
                 break;
+            case AddVolume: {
+                UInt64 previous = s->volumeEnds.empty() ? 0 : s->volumeEnds.back();
+                if (!command.size || command.size > maxFile.rlim_cur - previous) return 1;
+                s->volumeEnds.push_back(previous + command.size);
+                reply.success = true;
+                break;
+            }
             case Open:
-                reply.success = fd >= 0 && sevenOpen(s, fd);
+                reply.success = sevenOpen(s, fd);
                 reply.hidden = s->hidden;
                 reply.index = s->count;
                 break;

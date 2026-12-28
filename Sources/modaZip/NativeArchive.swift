@@ -22,8 +22,8 @@ struct ArchiveInput {
     let file: FileHandle
     let info: stat
 
-    init(_ url: URL) throws {
-        let fd = open(url.path, O_NONBLOCK | O_RDONLY | O_NOFOLLOW)
+    init(_ url: URL, followParents: Bool = true) throws {
+        let fd = open(url.path, O_NONBLOCK | O_RDONLY | (followParents ? O_NOFOLLOW : O_NOFOLLOW_ANY))
         guard fd >= 0 else { throw ZipError.changed }
         file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var current = stat()
@@ -38,6 +38,15 @@ struct ArchiveInput {
         let length = data.withUnsafeMutableBytes { pread(file.fileDescriptor, $0.baseAddress, count, offset) }
         guard length == count else { throw ZipError.changed }
         return data
+    }
+
+    // Finder 打开文件时会更新最近使用时间，原子发布也会改变 ctime。
+    // 跨操作比较文件身份、大小与内容修改时间，内容仍需通过归档校验。
+    func verifyContent(_ original: stat) throws {
+        guard info.st_dev == original.st_dev, info.st_ino == original.st_ino,
+              info.st_size == original.st_size,
+              info.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec,
+              info.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec else { throw ZipError.changed }
     }
 
     func verify(_ original: stat) throws {
@@ -89,12 +98,9 @@ struct NativeArchive: Sendable {
 
     // 同卷发布会改变 ctime。只接受刚刚验证过的同一个文件。
     mutating func published(at destination: URL) throws {
-        let current = try ArchiveInput(destination).info
-        guard current.st_dev == original.st_dev, current.st_ino == original.st_ino,
-              current.st_size == original.st_size,
-              current.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec,
-              current.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec else { throw ZipError.changed }
-        original = current
+        let current = try ArchiveInput(destination)
+        try current.verifyContent(original)
+        original = current.info
         url = destination
     }
 

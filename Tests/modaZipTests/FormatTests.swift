@@ -3,7 +3,7 @@ import Testing
 import ZIPFoundation
 @testable import modaZip
 
-// 自建虚构项目，使用 7-Zip 26.06 和 RAR 7.30 生成。测试和应用只使用系统读取器。
+// 自建虚构项目，使用 7-Zip 26.06 和 RAR 7.30 生成。
 private let formats = ["7z", "rar"]
 private let sampleFiles = [
     "项目/First.txt": Data("first preview\n".utf8),
@@ -185,8 +185,29 @@ func storedIntegrity(_ format: String) throws {
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == ["Second.txt", "damaged.rar"])
 }
 
+@Test func volumeSolidArchiveAcrossHeaderBoundaries() throws {
+    let data = try Data(contentsOf: fixture("solid", "7z"))
+    try withFolder { folder in
+        // 让首部、固实数据和目录都横跨多卷。同名目录与分卷无关。
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("项目.7z"), withIntermediateDirectories: false)
+        for offset in stride(from: 0, to: data.count, by: 19) {
+            let name = String(format: "项目.7z.%03d", offset / 19 + 1)
+            try data[offset..<min(offset + 19, data.count)].write(to: folder.appendingPathComponent(name))
+        }
+        let entry = folder.appendingPathComponent("项目.7z.003")
+        #expect(ArchiveFormat.shouldOpen(entry))
+        let archive = try ArchiveFile(entry)
+        #expect(!archive.url.hasDirectoryPath)
+        let selected = "项目/日志/样本.txt"
+        let output = folder.appendingPathComponent("selected")
+        try archive.extract([selected], to: output)
+        #expect(try Data(contentsOf: output.appendingPathComponent(selected)) == sampleFiles[selected])
+        #expect(!FileManager.default.fileExists(atPath: output.appendingPathComponent("项目/文档/样本.txt").path))
+    }
+}
+
 @Test func volumeDetection() throws {
-    for name in ["part.7z.001", "part.ZIP.002", "part.R00", "part.z01"] {
+    for name in ["part.ZIP.002", "part.R00", "part.z01"] {
         let url = URL(fileURLWithPath: name)
         #expect(ArchiveFormat.shouldOpen(url))
         do {

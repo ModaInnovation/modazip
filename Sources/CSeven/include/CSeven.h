@@ -15,6 +15,8 @@ bool sevenAdd(Seven *seven, const char *path, uint64_t size, bool directory);
 bool sevenWrite(Seven *seven, int fd, bool hideNames, SevenFile source, void *context);
 
 bool sevenOpen(Seven *seven, int fd);
+// The volume callback stays valid for the lifetime of this session.
+bool sevenOpenVolumes(Seven *seven, const uint64_t *sizes, uint32_t count, SevenFile volume, void *context);
 bool sevenHidden(Seven *seven);
 uint32_t sevenCount(Seven *seven);
 bool sevenItem(Seven *seven, uint32_t index, const char **path, uint64_t *size,

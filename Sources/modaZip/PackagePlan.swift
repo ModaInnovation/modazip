@@ -48,6 +48,8 @@ struct PackagePlan: Sendable {
     private(set) var preset: Preset = .share
     var keepSensitive = false
     var format: OutputFormat = .zip
+    var volumeSize: Int64?
+    var split: Bool { format == .sevenZip && volumeSize != nil }
     var encrypt = false
     var hideNames = false
     var encryptNames: Bool { format == .sevenZip && encrypt && hideNames }
@@ -99,8 +101,22 @@ struct PackagePlan: Sendable {
             guard source.size <= remaining else { throw ZipError.limit }
             remaining -= source.size
         }
+        // SDK 需要回填首部。先写完整压缩包，再把整组分卷作为一个新目录发布。
+        var scratch: Staging?
+        if format == .sevenZip, let volumeSize {
+            guard (SevenVolumes.minimumSize...Paths.maxBytes).contains(volumeSize) else { throw ZipError.volumeSize }
+            let stage = try Staging(beside: destination)
+            try writeSeven(files, to: stage.root, password: password, hideNames: encryptNames)
+            scratch = stage
+        }
         var archive = try staged(at: destination) { payload in
-            if format == .sevenZip {
+            var entry = payload
+            if let stage = scratch, let volumeSize {
+                entry = try withExtendedLifetime(stage) {
+                    try SevenVolumes.split(stage.root, into: payload, destination: destination, size: volumeSize)
+                }
+                scratch = nil
+            } else if format == .sevenZip {
                 try writeSeven(files, to: payload, password: password, hideNames: encryptNames)
             } else if let password {
                 try writeEncrypted(files, to: payload, password: password)
@@ -111,8 +127,8 @@ struct PackagePlan: Sendable {
                     try source.append(to: zip)
                 }
             }
-            guard chmod(payload.path, 0o600) == 0 else { throw ZipError.destination }
-            let verified = try ArchiveFile(payload, password: password, verifyAll: encrypt || format == .sevenZip)
+            if !split && chmod(payload.path, 0o600) != 0 { throw ZipError.destination }
+            let verified = try ArchiveFile(entry, password: password, verifyAll: encrypt || format == .sevenZip)
             let ordered = verified.members.sorted { $0.path < $1.path }
             guard verified.namesHidden == encryptNames, ordered.count == files.count,
                   zip(ordered, files.sorted { $0.path < $1.path }).allSatisfy({
