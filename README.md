@@ -8,6 +8,10 @@ For plain ZIPs with unmarked non-ASCII names, **Name encoding** applies to the c
 
 If automatic detection maps different names to the same file or folder, modaZip offers to open with GBK when the entire directory passes validation with that encoding. Cancel keeps the current document. Changing encoding clears the selection and preview. If a name cannot be decoded safely, the previous listing stays active.
 
+Choose **Edit ZIP** (⇧⌘E) to add, rename, replace or delete files. Enter a relative path to move a file between folders. Review **Changes only** and use **Revert Selected** to undo an item. **Save** (⌘S) replaces the original after verification. **Save As** (⇧⌘S) requires a new name and opens the copy. Pack exclusions do not apply to edits.
+
+Editing rewrites names in UTF-8 using the current decoding and rebuilds compression, timestamps, permissions and extra fields. AES archives keep AES-256 and the current password and require at least one file. Save rejects ZIP comments, extra data between records and unsupported layouts such as ZIP64.
+
 Plain single-volume 7z and read-only RAR use macOS libarchive. Supported codecs depend on the OS version. Solid 7z and RAR5 may require decoding other entries even when extracting one file. Encrypted or split RAR, legacy solid RAR and RAR archives missing the end header are unsupported.
 
 modaZip checks every RAR5 file for a CRC32 field before listing the archive. A missing CRC32 blocks the entire archive, including when a file has only a BLAKE2sp hash. Directory entries may omit CRC32.

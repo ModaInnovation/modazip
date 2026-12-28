@@ -43,10 +43,14 @@ struct ArchiveInput {
     // Finder 打开文件时会更新最近使用时间，原子发布也会改变 ctime。
     // 跨操作比较文件身份、大小与内容修改时间，内容仍需通过归档校验。
     func verifyContent(_ original: stat) throws {
-        guard info.st_dev == original.st_dev, info.st_ino == original.st_ino,
-              info.st_size == original.st_size,
-              info.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec,
-              info.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec else { throw ZipError.changed }
+        guard Self.sameContent(info, original) else { throw ZipError.changed }
+    }
+
+    static func sameContent(_ info: stat, _ original: stat) -> Bool {
+        info.st_dev == original.st_dev && info.st_ino == original.st_ino &&
+        info.st_size == original.st_size &&
+        info.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec &&
+        info.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec
     }
 
     func verify(_ original: stat) throws {

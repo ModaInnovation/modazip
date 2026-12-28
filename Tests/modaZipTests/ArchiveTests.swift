@@ -245,6 +245,11 @@ func systemZipPaths(_ tool: String) throws {
         let extracted = output.appendingPathComponent("资料")
         #expect(try FileManager.default.contentsOfDirectory(atPath: extracted.path) == [names[0]])
         #expect(try Data(contentsOf: extracted.appendingPathComponent(names[0])) == Data(names[0].utf8))
+        var draft = ZIPDraft(zip)
+        try draft.apply(.add(folder.appendingPathComponent(names[0]), "资料/副本"))
+        let edited = try draft.save()
+        #expect(edited.members.dropLast() == zip.members[...])
+        #expect(edited.members.last?.path == "资料/副本")
     }
 }
 

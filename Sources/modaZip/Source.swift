@@ -14,6 +14,18 @@ struct Source: Identifiable, Sendable {
     var blocked: Bool { !directory && metadata.st_mode & S_IFMT != S_IFREG }
     var size: Int64 { directory || blocked ? 0 : metadata.st_size }
 
+    static func editInput(_ url: URL, path: String) throws -> Source {
+        let physical = try physicalParent(of: url).appendingPathComponent(url.lastPathComponent)
+        guard !Staging.containsPayload(physical) else { throw ZipError.unsafePath(path) }
+        let input = try ArchiveInput(physical, followParents: false)
+        return Source(url: physical, path: path, explicit: true, sensitive: isSensitive(physical.lastPathComponent.lowercased()),
+                      filters: [], metadata: input.info)
+    }
+
+    func renamed(_ name: String) -> Source {
+        Source(url: url, path: name, explicit: explicit, sensitive: sensitive, filters: filters, metadata: metadata)
+    }
+
     private static func isSensitive(_ name: String) -> Bool {
         let exact = [".env", ".envrc", ".npmrc", ".netrc", ".ssh", ".aws", ".gnupg", "credentials.json", "secrets.json"]
         let prefixes = [".env.", ".env-", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"]

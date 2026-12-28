@@ -79,6 +79,10 @@ private struct EncryptedFixture {
     #expect(throws: ZipError.invalid) { try damaged.extract([fixture.file], to: target) }
     #expect(throws: ZipError.invalid) { try damaged.extract(["文档"], to: target) }
     #expect(throws: ZipError.invalid) { try damaged.prepare([fixture.file], beside: target) }
+    var edits = ZIPDraft(damaged)
+    try edits.apply(.remove(try #require(edits.items.first { $0.path == fixture.file }?.id)))
+    #expect(throws: ZipError.invalid) { try edits.save() }
+    #expect(try Data(contentsOf: fixture.url) == data)
     let rows = damaged.members.filter { !$0.directory }
     let plan = ExportPlan(rows: rows, indexes: IndexSet(rows.indices))
     let writer = ExportWriter(zip: damaged, plan: plan)
