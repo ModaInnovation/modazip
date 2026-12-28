@@ -117,18 +117,61 @@ final class Staging: Sendable {
         return zip(parts, parts.dropFirst()).contains { isDirectoryName($0) && $1 == payload }
     }
 
-    private let directory: URL
-    let root: URL
+    // 完整包和分卷共用首次打开的父目录。路径相同也可能已经换成另一个目录。
+    struct Parent: Sendable {
+        let url: URL
+        private let handle: FileHandle
+        var fd: Int32 { handle.fileDescriptor }
 
-    init(beside destination: URL) throws {
-        let parent = try physicalParent(of: destination)
-        let folder = parent.appendingPathComponent(Self.prefix + UUID().uuidString)
-        guard mkdir(folder.path, 0o700) == 0 else { throw ZipError.destination }
-        directory = folder
-        root = folder.appendingPathComponent(Self.payload)
+        init(of destination: URL) throws {
+            url = try physicalParent(of: destination)
+            let fd = open(url.path, O_SEARCH | O_NOFOLLOW_ANY | O_CLOEXEC)
+            guard fd >= 0 else { throw ZipError.destination }
+            handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        }
+
+        func validate(_ destination: URL) throws {
+            let current = try physicalParent(of: destination)
+            guard current.path == url.path, Staging.matches(handle, at: current.path) else {
+                throw ZipError.destination
+            }
+        }
     }
 
-    deinit { try? FileManager.default.removeItem(at: directory) }
+    private static func matches(_ handle: FileHandle, at path: String, relativeTo fd: Int32 = AT_FDCWD) -> Bool {
+        var original = stat(), current = stat()
+        return fstat(handle.fileDescriptor, &original) == 0 &&
+            fstatat(fd, path, &current, AT_SYMLINK_NOFOLLOW) == 0 &&
+            original.st_dev == current.st_dev && original.st_ino == current.st_ino
+    }
+
+    let parent: Parent
+    private let directory: URL
+    private let handle: FileHandle
+    let root: URL
+
+    init(beside destination: URL, parent: Parent? = nil) throws {
+        try parent?.validate(destination)
+        let parent = try parent ?? Parent(of: destination)
+        let name = Self.prefix + UUID().uuidString
+        guard mkdirat(parent.fd, name, 0o700) == 0 else { throw ZipError.destination }
+        let fd = openat(parent.fd, name, O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard fd >= 0 else {
+            unlinkat(parent.fd, name, AT_REMOVEDIR)
+            throw ZipError.destination
+        }
+        self.parent = parent
+        handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        directory = parent.url.appendingPathComponent(name, isDirectory: true)
+        root = directory.appendingPathComponent(Self.payload)
+    }
+
+    deinit {
+        // 父目录被移走时仍能清理自己的暂存，且不碰同路径下的替代目录。
+        let name = directory.lastPathComponent
+        guard Self.matches(handle, at: name, relativeTo: parent.fd) else { return }
+        removefileat(parent.fd, name, nil, removefile_flags_t(REMOVEFILE_RECURSIVE))
+    }
 
     func create(_ member: Member) throws -> Int32? {
         let target = root.appendingPathComponent(member.path)
@@ -142,17 +185,20 @@ final class Staging: Sendable {
     }
 
     func publish(_ source: URL, to destination: URL) throws {
-        let parent = try physicalParent(of: destination)
-        guard parent.path == directory.deletingLastPathComponent().path else { throw ZipError.destination }
-        let target = parent.appendingPathComponent(destination.lastPathComponent)
+        try parent.validate(destination)
+        let prefix = directory.pathComponents
+        guard source.pathComponents.starts(with: prefix),
+              Self.matches(handle, at: directory.lastPathComponent, relativeTo: parent.fd) else { throw ZipError.destination }
+        let relative = source.pathComponents.dropFirst(prefix.count).joined(separator: "/")
         try Task.checkCancellation()
-        guard renamex_np(source.path, target.path, UInt32(RENAME_EXCL)) == 0 else { throw ZipError.destination }
+        guard renameatx_np(handle.fileDescriptor, relative, parent.fd, destination.lastPathComponent,
+                           UInt32(RENAME_EXCL)) == 0 else { throw ZipError.destination }
     }
 }
 
 // 同卷暂存，成功后一次性提交。即使目标在处理期间出现，也不能覆盖。
-func staged<T>(at destination: URL, write: (URL) throws -> T) throws -> T {
-    let stage = try Staging(beside: destination)
+func staged<T>(at destination: URL, parent: Staging.Parent? = nil, write: (URL) throws -> T) throws -> T {
+    let stage = try Staging(beside: destination, parent: parent)
     let result = try write(stage.root)
     try stage.publish(stage.root, to: destination)
     return result
@@ -218,7 +264,7 @@ struct ArchiveFile: Sendable {
 
     mutating func published(at destination: URL) throws {
         try native?.published(at: destination)
-        try volumes?.moved(to: destination)
+        volumes?.moved(to: destination)
         url = volumes?.first ?? destination
     }
 

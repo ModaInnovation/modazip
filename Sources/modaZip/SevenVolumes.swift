@@ -39,9 +39,8 @@ struct SevenVolumes: Sendable {
 
     private func part(_ number: Int) -> URL { base.appendingPathExtension(Self.suffix(number)) }
 
-    mutating func moved(to directory: URL) throws {
-        let physical = try physicalParent(of: directory).appendingPathComponent(directory.lastPathComponent)
-        base = physical.appendingPathComponent(base.lastPathComponent, isDirectory: false)
+    mutating func moved(to directory: URL) {
+        base = directory.appendingPathComponent(base.lastPathComponent, isDirectory: false)
     }
 
     // 7-Zip 在原始 7z 字节流上连续切分。首部的下一段头偏移与长度给出整组精确长度。
@@ -143,8 +142,7 @@ struct SevenVolumes: Sendable {
         let filename = destination.pathExtension.lowercased() == "7z" ? name : name + ".7z"
         let base = folder.appendingPathComponent(filename, isDirectory: false)
         let longest = base.appendingPathExtension(suffix(count))
-        let published = try physicalParent(of: destination).appendingPathComponent(name)
-            .appendingPathComponent(longest.lastPathComponent)
+        let published = destination.appendingPathComponent(longest.lastPathComponent)
         guard longest.lastPathComponent.utf8.count <= 255, longest.path.utf8.count < Int(PATH_MAX),
               published.path.utf8.count < Int(PATH_MAX) else { throw ZipError.unsafePath(name) }
         guard mkdir(folder.path, 0o700) == 0 else { throw ZipError.destination }

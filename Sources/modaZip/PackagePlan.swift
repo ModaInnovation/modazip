@@ -103,17 +103,19 @@ struct PackagePlan: Sendable {
         }
         // SDK 需要回填首部。先写完整压缩包，再把整组分卷作为一个新目录发布。
         var scratch: Staging?
+        var target = destination
         if format == .sevenZip, let volumeSize {
             guard (SevenVolumes.minimumSize...Paths.maxBytes).contains(volumeSize) else { throw ZipError.volumeSize }
             let stage = try Staging(beside: destination)
+            target = stage.parent.url.appendingPathComponent(destination.lastPathComponent)
             try writeSeven(files, to: stage.root, password: password, hideNames: encryptNames)
             scratch = stage
         }
-        var archive = try staged(at: destination) { payload in
+        var archive = try staged(at: destination, parent: scratch?.parent) { payload in
             var entry = payload
             if let stage = scratch, let volumeSize {
                 entry = try withExtendedLifetime(stage) {
-                    try SevenVolumes.split(stage.root, into: payload, destination: destination, size: volumeSize)
+                    try SevenVolumes.split(stage.root, into: payload, destination: target, size: volumeSize)
                 }
                 scratch = nil
             } else if format == .sevenZip {
@@ -136,7 +138,7 @@ struct PackagePlan: Sendable {
             }) else { throw ZipError.invalid }
             return verified
         }
-        try archive.published(at: destination)
+        try archive.published(at: target)
         return archive
     }
 }
