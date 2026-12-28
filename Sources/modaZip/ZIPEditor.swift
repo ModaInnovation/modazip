@@ -211,7 +211,7 @@ struct ZIPEditor: View {
         if item.removed { return tr("待删除", "Delete") }
         if item.original == nil { return tr("新增", "Added") }
         if item.input == nil { return tr("已重命名", "Renamed") }
-        if item.original?.path == item.path { return tr("已替换", "Replaced") }
+        if !item.renamed { return tr("已替换", "Replaced") }
         return tr("重命名并替换", "Renamed and replaced")
     }
 

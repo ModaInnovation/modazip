@@ -30,7 +30,11 @@ struct ZIPDraft: Sendable {
         var input: Source?
         var removed = false
         var directory: Bool { original?.directory == true }
-        var changed: Bool { removed || input != nil || path != original?.path }
+        var renamed: Bool {
+            guard let original else { return false }
+            return !path.utf8.elementsEqual(original.path.utf8)
+        }
+        var changed: Bool { removed || input != nil || renamed }
     }
 
     let zip: ArchiveFile
@@ -47,6 +51,32 @@ struct ZIPDraft: Sendable {
         case add(URL, String), rename(UUID, String), replace(UUID, URL), remove(UUID), undo(UUID)
     }
 
+    // 输入法可能给出等价但字节不同的目录名。逐层复用现有目录的拼法，保留用户输入的叶子名。
+    private func targetPath(_ path: String) throws -> String {
+        let slash = UInt8(ascii: "/")
+        guard path.utf8.contains(slash) else { return path }
+        var validation = Paths()
+        try validation.add(path, directory: false)
+        var parts = path.utf8.split(separator: slash).map { String(decoding: $0, as: UTF8.self) }
+        func match(_ stored: String, directory: Bool) -> Bool {
+            let known = stored.utf8.split(separator: slash)
+            let depth = min(parts.count - 1, directory ? known.count : known.count - 1)
+            for index in 0..<depth {
+                let name = String(decoding: known[index], as: UTF8.self)
+                guard name == parts[index] else { return false }
+                parts[index] = name
+            }
+            return depth == parts.count - 1
+        }
+        for item in items where !item.removed {
+            if match(item.path, directory: item.directory) { return parts.joined(separator: "/") }
+        }
+        for folder in emptyFolders {
+            if match(folder, directory: true) { break }
+        }
+        return parts.joined(separator: "/")
+    }
+
     // 在副本上验证整个目标清单。重名、路径或大小错误时保留上一次修改。
     mutating func apply(_ change: Change) throws {
         var next = items
@@ -55,10 +85,12 @@ struct ZIPDraft: Sendable {
             return index
         }
         switch change {
-        case .add(let url, let path):
+        case .add(let url, let requested):
+            let path = try targetPath(requested)
             next.append(Item(original: nil, path: path, input: try Source.editInput(url, path: path)))
-        case .rename(let id, let path):
+        case .rename(let id, let requested):
             let i = try index(id)
+            let path = try targetPath(requested)
             if let input = next[i].input {
                 next[i].input = input.renamed(path)
             }
@@ -83,18 +115,18 @@ struct ZIPDraft: Sendable {
         var catalog = ArchiveCatalog()
         for item in next where !item.removed {
             _ = try catalog.add(item.path, directory: item.directory,
-                                size: item.input?.size ?? item.original?.size ?? 0, crc: nil)
+                                size: item.input?.size ?? item.original?.size ?? 0, crc: nil, zipName: .unicode(item.path))
         }
         // 删除或移动最后一个文件时，把原来的隐式父目录保留为空目录。
         var folders = Set<String>()
         for item in next {
-            guard let original = item.original, item.removed || item.path != original.path,
+            guard let original = item.original, item.removed || item.renamed,
                   let slash = original.path.lastIndex(of: "/") else { continue }
             folders.insert(String(original.path[..<slash]))
         }
         var empty = [String]()
         for path in folders.sorted(by: >) where !catalog.containsFolder(path) {
-            _ = try catalog.add(path, directory: true, size: 0, crc: nil)
+            _ = try catalog.add(path, directory: true, size: 0, crc: nil, zipName: .unicode(path))
             empty.append(path)
         }
         emptyFolders = empty
@@ -116,7 +148,9 @@ struct ZIPDraft: Sendable {
         guard fstat(output.fileDescriptor, &written) == 0 else { throw ZipError.destination }
         try candidate.verify(written)
         var verified = try ArchiveFile(stage.root, password: zip.password, verifyAll: true)
-        guard verified.members == expected else { throw ZipError.invalid }
+        guard verified.members.elementsEqual(expected, by: { actual, planned in
+            actual == planned && actual.path.utf8.elementsEqual(planned.path.utf8)
+        }) else { throw ZipError.invalid }
         for item in items where !item.removed {
             try Task.checkCancellation()
             try item.input?.withValidatedFile(beside: stage.root) { _ in }

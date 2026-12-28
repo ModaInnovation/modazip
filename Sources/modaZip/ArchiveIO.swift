@@ -84,6 +84,10 @@ struct ZIPNameSource: Equatable {
     let bytes: Data
     let guessed: Bool
 
+    static func unicode(_ path: String) -> Self {
+        Self(bytes: Data(path.utf8), guessed: false)
+    }
+
     // ASCII 父目录不依赖编码，即使同一条目中的其他部分需要猜码。
     func components() -> [ZIPNameSource] {
         bytes.split(separator: UInt8(ascii: "/"), maxSplits: 48).map { part in
@@ -327,7 +331,7 @@ struct ArchiveCatalog {
     private(set) var members = [Member]()
 
     func containsFolder(_ path: String) -> Bool {
-        paths.prefixes[path.lowercased()]?.path == path + "/"
+        paths.prefixes[path.lowercased()]?.path.utf8.elementsEqual((path + "/").utf8) == true
     }
 
     mutating func add(_ name: String, directory: Bool, size: Int64, crc: UInt32?,
@@ -471,7 +475,7 @@ struct ArchiveFile: Sendable {
             if tag == 0x7075, size > 5, body[offset] == 1, body.dword(offset + 1) == nameCRC,
                let unicode = String(validating: body[(offset + 5)..<(offset + size)], as: UTF8.self) {
                 // 有效的 Unicode 扩展声明了完整路径，按它与 UTF-8 标记的路径逐层比对。
-                return (unicode, ZIPNameSource(bytes: Data(unicode.utf8), guessed: false))
+                return (unicode, .unicode(unicode))
             }
             offset += size
         }

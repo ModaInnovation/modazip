@@ -86,6 +86,50 @@ func zipEditRetainsImplicitFolders(_ encrypted: Bool) throws {
     #expect(moved.members.contains { !$0.directory && $0.path == "项目/文件" })
 }
 
+@Test(arguments: [false, true], [false, true])
+func zipEditPreservesUnicodeBytes(_ encrypted: Bool, _ decomposed: Bool) throws {
+    let folder = decomposed ? "cafe\u{301}" : "café"
+    let alternate = decomposed ? "café" : "cafe\u{301}"
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: base, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let url = base.appendingPathComponent("source.zip")
+    let copy = base.appendingPathComponent("copy.zip")
+    let key = encrypted ? try ArchivePassword(UUID().uuidString) : nil
+    let writer = try ZIPStream(url, password: key)
+    let kept = [folder + "/keep.txt", "日本/ガイド/one.txt", "한국/메모.txt"]
+    let original = kept + ["top.txt"]
+    for path in original {
+        let bytes = Data(path.utf8)
+        _ = try writer.append(path: path, directory: false, size: Int64(bytes.count)) { try $0(bytes) }
+    }
+    try writer.finish()
+    let source = try Data(contentsOf: url)
+    func check(_ file: URL, _ paths: [String]) throws -> ArchiveFile {
+        let zip = try ArchiveFile(file, password: key, verifyAll: true)
+        #expect(zip.members.map { Data($0.path.utf8) } == paths.map { Data($0.utf8) })
+        return zip
+    }
+    var draft = ZIPDraft(try check(url, original))
+    let id = try #require(draft.items.last?.id)
+    #expect(throws: ZipError.self) { try draft.apply(.rename(id, alternate + "/keep.txt")) }
+    try draft.apply(.rename(id, alternate + "/new.txt"))
+    _ = try draft.save(as: copy)
+    #expect(try Data(contentsOf: url) == source)
+    let saved = try check(copy, kept + [folder + "/new.txt"])
+    let output = base.appendingPathComponent("out")
+    try saved.extract([folder], to: output)
+    for (name, value) in [("keep.txt", kept[0]), ("new.txt", "top.txt")] {
+        #expect(try Data(contentsOf: output.appendingPathComponent(folder + "/" + name)) == Data(value.utf8))
+    }
+    try draft.apply(.rename(id, "other.txt"))
+    let input = base.appendingPathComponent("extra")
+    try Data([0, 1]).write(to: input)
+    try draft.apply(.add(input, "日本/カ\u{3099}イト\u{3099}/追加"))
+    _ = try draft.save()
+    _ = try check(url, kept + ["other.txt", "日本/ガイド/追加"])
+}
+
 @Test func zipEditProtectsCommentsAndAllowsEmptyPlainZIP() throws {
     let f = try EditFixture()
     defer { f.clean() }

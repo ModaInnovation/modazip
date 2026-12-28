@@ -155,7 +155,7 @@ struct NativeArchive: Sendable {
             guard let entry else { throw ZipError.invalid }
             let encrypted = archive_entry_is_encrypted(entry) != 0
             if encrypted && !usesAES { throw isSevenZip ? ZipError.passwordRequired : ZipError.encrypted }
-            guard let raw = archive_entry_pathname_utf8(entry), let name = String(validatingCString: raw) else {
+            guard let raw = archive_entry_pathname_utf8(entry), var name = String(validatingCString: raw) else {
                 throw ZipError.invalid
             }
             let type = archive_entry_filetype(entry)
@@ -171,10 +171,13 @@ struct NativeArchive: Sendable {
                 let record = records[position]
                 guard record.name == name, record.directory == directory, encrypted != directory,
                       record.size == archive_entry_size(entry) else { throw ZipError.invalid }
+                // macOS 的 libarchive 可能分解 Unicode。核对等价性后沿用中央目录与本地头一致的原名。
+                name = record.name
                 crc = record.crc
             }
             guard expected == nil || directory || crc != nil else { throw ZipError.invalid }
-            let member = try catalog.add(name, directory: directory, size: archive_entry_size(entry), crc: crc)
+            let member = try catalog.add(name, directory: directory, size: archive_entry_size(entry), crc: crc,
+                                         zipName: usesAES ? .unicode(name) : nil)
             var consumed = false
             try visit(member) { consume in
                 consumed = true
