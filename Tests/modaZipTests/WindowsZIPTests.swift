@@ -78,6 +78,14 @@ private let ambiguous: [UInt8] = [0xc2, 0xa9] + Array(".txt".utf8) // UTF-8 的 
     try zip.extract(Set(rows.map(\.path)), to: all)
     #expect(try Data(contentsOf: all.appendingPathComponent("漏.txt")) == content)
     #expect(try zip.changingEncoding(to: .automatic).members == automatic.members)
+    var draft = ZIPDraft(zip)
+    try draft.apply(.rename(try #require(draft.items.first?.id), "项目/文档/改名.txt"))
+    let edited = try draft.save()
+    #expect(edited.nameEncoding == nil)
+    #expect(edited.members.map(\.path) == ["项目/文档/改名.txt", empty, "漏.txt"])
+    let after = base.appendingPathComponent("after")
+    try edited.extract(["漏.txt"], to: after)
+    #expect(try Data(contentsOf: after.appendingPathComponent("漏.txt")) == content)
 }
 
 @MainActor @Test func windowsEncodingChangeIsPerDocumentAndErrorsResetSelection() async throws {

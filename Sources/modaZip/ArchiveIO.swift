@@ -1,10 +1,12 @@
 import Foundation
 import ModaAppCore
+import Synchronization
 import ZIPFoundation
 
 enum ZipError: LocalizedError, Equatable {
     case unsafePath(String), limit, changed, invalid, destination, ignore
     case nameEncoding(ZIPNameEncoding)
+    case editUnsupported, recovery(String)
     case encrypted, multipart, unsupported, legacySolid, missingRARChecksum, redirection
     case passwordRequired, wrongPassword, passwordFormat, filesRequired, noSevenData
     case missingVolume(String), shortVolume(String, String?), volumeGroup, volumeData, volumeLimit, volumeSize
@@ -17,6 +19,10 @@ enum ZipError: LocalizedError, Equatable {
             tr("最多扫描 20,000 项，文件内容和压缩包各限 2 GiB。", "Limit: 20,000 items, 2 GiB of content and a 2 GiB archive.")
         case .changed:
             tr("文件已更改或无法读取，请重新选择。", "A file changed or is unreadable. Select it again.")
+        case .editUnsupported:
+            tr("无法保留此 ZIP 的附加内容，请使用原工具编辑。", "This ZIP contains additional data. Edit it with the original tool to preserve it.")
+        case .recovery(let path):
+            tr("保存时文件再次被更改。已保留冲突文件：\(path)", "The file changed again during save. Conflicting file preserved at \(path)")
         case .invalid:
             tr("压缩包损坏或压缩方式不受支持。", "Damaged archive or unsupported compression method.")
         case .nameEncoding(let encoding):
@@ -78,6 +84,10 @@ struct ZIPNameSource: Equatable {
     let bytes: Data
     let guessed: Bool
 
+    static func unicode(_ path: String) -> Self {
+        Self(bytes: Data(path.utf8), guessed: false)
+    }
+
     // ASCII 父目录不依赖编码，即使同一条目中的其他部分需要猜码。
     func components() -> [ZIPNameSource] {
         bytes.split(separator: UInt8(ascii: "/"), maxSplits: 48).map { part in
@@ -90,7 +100,7 @@ struct Paths {
     static let maxCount = 20_000
     static let maxBytes: Int64 = 2 << 30
     private var names = Set<String>()
-    private var prefixes = [String: (path: String, source: ZIPNameSource?)]()
+    fileprivate var prefixes = [String: (path: String, source: ZIPNameSource?)]()
 
     mutating func add(_ path: String, directory: Bool, zipName: ZIPNameSource? = nil) throws {
         guard names.count < Self.maxCount else { throw ZipError.limit }
@@ -177,6 +187,7 @@ final class Staging: Sendable {
     let parent: Parent
     private let directory: URL
     private let handle: FileHandle
+    private let keepForRecovery = Mutex(false)
     let root: URL
 
     init(beside destination: URL, parent: Parent? = nil) throws {
@@ -198,7 +209,7 @@ final class Staging: Sendable {
     deinit {
         // 父目录被移走时仍能清理自己的暂存，且不碰同路径下的替代目录。
         let name = directory.lastPathComponent
-        guard Self.matches(handle, at: name, relativeTo: parent.fd) else { return }
+        guard !keepForRecovery.withLock({ $0 }), Self.matches(handle, at: name, relativeTo: parent.fd) else { return }
         removefileat(parent.fd, name, nil, removefile_flags_t(REMOVEFILE_RECURSIVE))
     }
 
@@ -213,15 +224,64 @@ final class Staging: Sendable {
         return fd
     }
 
-    func publish(_ source: URL, to destination: URL) throws {
+    func createZIPPayload() throws -> FileHandle {
+        let fd = openat(handle.fileDescriptor, Self.payload, O_EXCL | O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw ZipError.destination }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+    }
+
+    func publish(_ source: URL, to destination: URL, expected: ArchiveInput? = nil) throws {
         try parent.validate(destination)
         let prefix = directory.pathComponents
         guard source.pathComponents.starts(with: prefix),
               Self.matches(handle, at: directory.lastPathComponent, relativeTo: parent.fd) else { throw ZipError.destination }
         let relative = source.pathComponents.dropFirst(prefix.count).joined(separator: "/")
+        if let expected {
+            guard Self.matches(expected.file, at: relative, relativeTo: handle.fileDescriptor) else { throw ZipError.changed }
+            try expected.verify(expected.info)
+        }
         try Task.checkCancellation()
         guard renameatx_np(handle.fileDescriptor, relative, parent.fd, destination.lastPathComponent,
                            UInt32(RENAME_EXCL)) == 0 else { throw ZipError.destination }
+    }
+
+    // 交换后核实移入暂存的确是原件。若校验与交换之间发生替换，换回外部文件。
+    func replace(_ destination: URL, original: ArchiveInput, candidate: ArchiveInput,
+                 finish: () throws -> Void) throws {
+        let fd = handle.fileDescriptor
+        let name = destination.lastPathComponent
+        func swap() -> Bool {
+            renameatx_np(fd, Self.payload, parent.fd, name, UInt32(RENAME_SWAP)) == 0
+        }
+        try parent.validate(destination)
+        guard Self.matches(handle, at: directory.lastPathComponent, relativeTo: parent.fd),
+              Self.matches(candidate.file, at: Self.payload, relativeTo: fd),
+              Self.matches(original.file, at: name, relativeTo: parent.fd) else { throw ZipError.changed }
+        try candidate.verify(candidate.info)
+        try original.verify(original.info)
+        try Task.checkCancellation()
+        guard swap() else { throw ZipError.destination }
+        var installed = stat()
+        do {
+            var displaced = stat()
+            guard fstat(candidate.file.fileDescriptor, &installed) == 0,
+                  ArchiveInput.sameContent(installed, candidate.info),
+                  fstatat(fd, Self.payload, &displaced, AT_SYMLINK_NOFOLLOW) == 0,
+                  ArchiveInput.sameContent(displaced, original.info) else { throw ZipError.changed }
+            try parent.validate(destination)
+            try finish()
+            try original.verify(displaced)
+            try candidate.verify(installed)
+        } catch {
+            guard ArchiveInput.sameContent(installed, candidate.info),
+                  (try? candidate.verify(installed)) != nil,
+                  Self.matches(candidate.file, at: name, relativeTo: parent.fd), swap(),
+                  Self.matches(candidate.file, at: Self.payload, relativeTo: fd) else {
+                keepForRecovery.withLock { $0 = true }
+                throw ZipError.recovery(root.path)
+            }
+            throw error
+        }
     }
 }
 
@@ -270,6 +330,10 @@ struct ArchiveCatalog {
     private var remaining = Paths.maxBytes
     private(set) var members = [Member]()
 
+    func containsFolder(_ path: String) -> Bool {
+        paths.prefixes[path.lowercased()]?.path.utf8.elementsEqual((path + "/").utf8) == true
+    }
+
     mutating func add(_ name: String, directory: Bool, size: Int64, crc: UInt32?,
                       zipName: ZIPNameSource? = nil) throws -> Member {
         let path = directory && name.hasSuffix("/") ? String(name.dropLast()) : name
@@ -288,6 +352,7 @@ struct ArchiveFile: Sendable {
     let members: [Member]
     private(set) var nameEncoding: ZIPNameEncoding?
     private var zipInfo: stat?
+    private(set) var zipOrigin: ZIPOrigin?
     private var native: NativeArchive?
     private var volumes: SevenVolumes?
     var extractionName: String { (volumes?.base ?? url).deletingPathExtension().lastPathComponent }
@@ -296,6 +361,9 @@ struct ArchiveFile: Sendable {
 
     mutating func published(at destination: URL) throws {
         try native?.published(at: destination)
+        if let zipOrigin {
+            self.zipOrigin = try ZIPOrigin(destination, expected: zipOrigin.info)
+        }
         volumes?.moved(to: destination)
         url = volumes?.first ?? destination
     }
@@ -331,12 +399,14 @@ struct ArchiveFile: Sendable {
             throw ZipError.changed
         }
         let probe = reader?.passwordProbe
+        if reader == nil || reader?.usesAES == true { zipOrigin = try ZIPOrigin(url) }
         let listing = try Self.read(url, native: reader, password: password, encoding: encoding,
-                                    offerGBK: offerGBK && !verifyAll) { member, read in
+                                    expected: zipOrigin?.info, offerGBK: offerGBK && !verifyAll) { member, read in
             if !member.directory && (verifyAll || member.path == probe) {
-                try read { _ in }
+                try read { _ in try Task.checkCancellation() }
             }
         }
+        try zipOrigin?.validate(url)
         members = listing.members
         zipInfo = listing.unmarkedZIP
         nameEncoding = zipInfo == nil ? nil : listing.encoding
@@ -405,7 +475,7 @@ struct ArchiveFile: Sendable {
             if tag == 0x7075, size > 5, body[offset] == 1, body.dword(offset + 1) == nameCRC,
                let unicode = String(validating: body[(offset + 5)..<(offset + size)], as: UTF8.self) {
                 // 有效的 Unicode 扩展声明了完整路径，按它与 UTF-8 标记的路径逐层比对。
-                return (unicode, ZIPNameSource(bytes: Data(unicode.utf8), guessed: false))
+                return (unicode, .unicode(unicode))
             }
             offset += size
         }
@@ -450,8 +520,13 @@ struct ArchiveFile: Sendable {
                 }
             }
             try visit(member) { consume in
-                let crc = try archive.extract(entry, bufferSize: 65536, consumer: consume)
-                guard crc == member.crc else { throw ZipError.invalid }
+                var remaining = member.size
+                let crc = try archive.extract(entry, bufferSize: 65536) { data in
+                    remaining -= Int64(data.count)
+                    guard remaining >= 0 else { throw ZipError.invalid }
+                    try consume(data)
+                }
+                guard remaining == 0, crc == member.crc else { throw ZipError.invalid }
             }
         }
         guard catalog.members.count == records.count else { throw ZipError.invalid }
@@ -482,11 +557,7 @@ struct ArchiveFile: Sendable {
             return stage
         }
         var matched = false
-        var index = 0
-        let updated = try Self.read(url, native: native, password: password,
-                                    encoding: nameEncoding ?? .automatic, expected: zipInfo) { member, read in
-            guard index < members.count, members[index] == member else { throw ZipError.changed }
-            index += 1
+        try visitMembers { member, read in
             guard exactFile ? selection.contains(member.path) : member.isSelected(by: selection) else { return }
             matched = true
             guard let fd = try stage.create(member) else { return }
@@ -501,9 +572,19 @@ struct ArchiveFile: Sendable {
             try file.close()
             guard remaining == 0 else { throw ZipError.invalid }
         }
-        guard updated.members.count == members.count else { throw ZipError.changed }
         guard matched else { throw ZipError.invalid }
         try Task.checkCancellation()
         return stage
+    }
+
+    func visitMembers(_ visit: MemberVisitor) throws {
+        var index = 0
+        let updated = try Self.read(url, native: native, password: password,
+                                    encoding: nameEncoding ?? .automatic, expected: zipInfo) { member, read in
+            guard index < members.count, members[index] == member else { throw ZipError.changed }
+            index += 1
+            try withoutActuallyEscaping(read) { try visit(member, $0) }
+        }
+        guard updated.members.count == members.count else { throw ZipError.changed }
     }
 }

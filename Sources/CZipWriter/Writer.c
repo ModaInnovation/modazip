@@ -10,8 +10,8 @@ void *mzCreateZIP(const char *path) {
     return zipOpen(path, APPEND_STATUS_CREATE);
 }
 
-int mzBeginEntry(void *zip, const char *path, int64_t size, bool directory, const char *password) {
-    if (!directory && (!password || !*password)) return MZ_PASSWORD_ERROR;
+int mzBeginEntry(void *zip, const char *path, int64_t size, bool directory, bool encrypted, const char *password) {
+    if (encrypted && (!password || !*password)) return MZ_PASSWORD_ERROR;
     mz_zip_file entry = {0};
     entry.filename = path;
     entry.version_madeby = (3 << 8) | 51;
@@ -22,8 +22,10 @@ int mzBeginEntry(void *zip, const char *path, int64_t size, bool directory, cons
     entry.zip64 = MZ_ZIP64_DISABLE;
     if (!directory) {
         entry.compression_method = MZ_COMPRESS_METHOD_DEFLATE;
-        entry.aes_version = MZ_AES_VERSION;
-        entry.aes_encryption_mode = MZ_AES_ENCRYPTION_MODE_256;
+        if (encrypted) {
+            entry.aes_version = MZ_AES_VERSION;
+            entry.aes_encryption_mode = MZ_AES_ENCRYPTION_MODE_256;
+        }
     }
     return mz_zip_entry_write_open(zipGetHandle_MZ(zip), &entry, 6, 0, directory ? NULL : password);
 }

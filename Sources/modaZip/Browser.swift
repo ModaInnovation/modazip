@@ -89,10 +89,17 @@ struct Browser: View {
                     Text(tr("共 \(visible.count) 项，已选 \(selection.count) 项",
                             "\(visible.count) shown · \(selection.count) selected")).foregroundStyle(.secondary)
                     Spacer()
+                    if index.zip.zipOrigin != nil {
+                        Button(tr("编辑 ZIP…", "Edit ZIP…"), systemImage: "square.and.pencil") {
+                            workspace.edit(index.zip, selected: selection.count == 1 ? selection.first : nil, folder: prefix)
+                        }
+                        .buttonStyle(ActionStyle()).keyboardShortcut("e", modifiers: [.command, .shift])
+                    }
                     if !selection.isEmpty {
                         ViewThatFits(in: .horizontal) {
                             Text(tr("空格预览文件 · 拖到访达导出", "Space to preview files · Drag to Finder"))
                             Text(tr("拖到访达导出", "Drag to Finder"))
+                            Color.clear.frame(width: 0, height: 0)
                         }
                         .font(.callout).foregroundStyle(.secondary)
                         Spacer()

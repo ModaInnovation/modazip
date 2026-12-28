@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.endEditing() else { return .terminateCancel }
         let tasks = model.closeDocument()
         guard !tasks.isEmpty else { return .terminateNow }
         Task {
@@ -73,8 +74,11 @@ final class Workspace {
     @ObservationIgnored weak var drag: FileDrag?
     var job: Task<Void, Never>?
     var document = UUID()
+    var editor: ZIPSession?
     var archive: BrowserIndex? {
-        didSet { oldValue?.zip.password?.clear() }
+        didSet {
+            if oldValue?.zip.password !== archive?.zip.password { oldValue?.zip.password?.clear() }
+        }
     }
     var plan: PackagePlan?
     var result: URL?
@@ -129,8 +133,9 @@ final class Workspace {
                                                             "Check the file format, permissions and available space.")
     }
 
-    private func run<T: Sendable>(_ operation: @escaping @MainActor (FileWorker) async throws -> T,
-                                  finish: @escaping (T) -> Void) {
+    func run<T: Sendable>(committing: Bool = false,
+                          _ operation: @escaping @MainActor (FileWorker) async throws -> T,
+                          finish: @escaping (T) -> Void) {
         guard job == nil else { return }
         stopBrowserWork()
         result = nil
@@ -139,7 +144,7 @@ final class Workspace {
             defer { job = nil }
             do {
                 let value = try await operation(worker)
-                try Task.checkCancellation()
+                if !committing { try Task.checkCancellation() }
                 finish(value)
             } catch {
                 report(error)
@@ -177,6 +182,7 @@ final class Workspace {
     }
 
     func review(_ urls: [URL]) {
+        guard endEditing() else { return }
         run({ worker in try await worker.perform { try PackagePlan(urls) } }) { plan in
             self.document = UUID()
             self.archive = nil
@@ -195,6 +201,7 @@ final class Workspace {
     }
 
     func open(_ url: URL, confirmGBK: @escaping @MainActor (URL) -> Bool = Workspace.confirmGBK) {
+        guard endEditing() else { return }
         run({ worker in
             let volumes = try await worker.perform { SevenVolumes.matches(url) ? try SevenVolumes(url) : nil }
             var password: ArchivePassword?
@@ -220,7 +227,7 @@ final class Workspace {
     }
 
     func changeEncoding(_ encoding: ZIPNameEncoding) {
-        guard let zip = archive?.zip, let previous = zip.nameEncoding, previous != encoding else { return }
+        guard editor == nil, let zip = archive?.zip, let previous = zip.nameEncoding, previous != encoding else { return }
         run({ worker in
             do {
                 return try await worker.perform { try BrowserIndex(zip.changingEncoding(to: encoding)) }
@@ -232,7 +239,7 @@ final class Workspace {
         }) { self.show($0) }
     }
 
-    private func show(_ archive: BrowserIndex) {
+    func show(_ archive: BrowserIndex) {
         document = UUID()
         plan = nil
         self.archive = archive
@@ -342,6 +349,9 @@ private struct WorkspaceView: View {
         }
         .background(ModaTheme.canvas).tint(ModaTheme.accent)
         .background(WorkspaceWindow(model: model))
+        .sheet(item: Bindable(model).editor) { session in
+            ZIPEditor(session: session, workspace: model).interactiveDismissDisabled()
+        }
         .dropDestination(for: URL.self) { urls, _ in model.receive(urls) }
     }
 }
