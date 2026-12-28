@@ -52,6 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+@MainActor
+private final class ArchiveFilter: NSObject, NSOpenSavePanelDelegate {
+    func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
+        url.hasDirectoryPath || ArchiveFormat.shouldOpen(url)
+    }
+}
+
 actor FileWorker {
     func perform<T: Sendable>(_ operation: @Sendable () throws -> T) rethrows -> T { try operation() }
 }
@@ -59,6 +66,7 @@ actor FileWorker {
 @Observable @MainActor
 final class Workspace {
     let worker = FileWorker()
+    private let archiveFilter = ArchiveFilter()
     @ObservationIgnored private var browserTasks = [UUID: Task<Void, Never>]()
     @ObservationIgnored var closePreview: (() -> Void)?
     var exporting = false
@@ -146,7 +154,8 @@ final class Workspace {
         panel.allowsMultipleSelection = create
         panel.showsHiddenFiles = create
         if !create {
-            panel.allowedContentTypes = ArchiveFormat.allCases.compactMap { UTType(filenameExtension: $0.rawValue) }
+            panel.delegate = archiveFilter
+            panel.message = tr("打开 ZIP、7z、RAR 或任一 7z 分卷。", "Open a ZIP, 7z, RAR or any numbered 7z volume.")
         }
         panel.prompt = create ? tr("查看清单", "Review") : tr("打开", "Open")
         guard panel.runModal() == .OK, let url = panel.urls.first else { return }
@@ -156,8 +165,14 @@ final class Workspace {
     @discardableResult
     func receive(_ urls: [URL]) -> Bool {
         guard job == nil, let first = urls.first, urls.allSatisfy(\.isFileURL) else { return false }
-        if urls.count == 1 && ArchiveFormat.shouldOpen(first) { open(first) }
-        else { review(urls) }
+        do {
+            if let volume = try SevenVolumes.entry(urls) { open(volume) }
+            else if urls.count == 1 && ArchiveFormat.shouldOpen(first) { open(first) }
+            else { review(urls) }
+        } catch {
+            report(error)
+            return false
+        }
         return true
     }
 
@@ -171,12 +186,13 @@ final class Workspace {
 
     func open(_ url: URL) {
         run({ worker in
+            let volumes = try await worker.perform { SevenVolumes.matches(url) ? try SevenVolumes(url) : nil }
             var password: ArchivePassword?
             while true {
                 try Task.checkCancellation()
                 do {
                     return try await worker.perform { [password] in
-                        try BrowserIndex(ArchiveFile(url, password: password))
+                        try BrowserIndex(ArchiveFile(url, password: password, volumes: volumes))
                     }
                 } catch let error as ZipError where error == .passwordRequired || error == .wrongPassword {
                     try Task.checkCancellation()
@@ -195,9 +211,16 @@ final class Workspace {
 
     func save(_ plan: PackagePlan) {
         let panel = NSSavePanel()
-        guard let type = UTType(filenameExtension: plan.format.rawValue) else { return report(ZipError.unsupported) }
-        panel.allowedContentTypes = [type]
-        panel.nameFieldStringValue = "Archive." + plan.format.rawValue
+        if plan.split {
+            panel.nameFieldLabel = tr("新文件夹：", "New folder:")
+            panel.nameFieldStringValue = "Archive"
+            panel.message = tr("将在新文件夹内保存同名分卷，例如 Archive/Archive.7z.001。",
+                               "Saves the volumes in a new folder, for example Archive/Archive.7z.001.")
+        } else {
+            guard let type = UTType(filenameExtension: plan.format.rawValue) else { return report(ZipError.unsupported) }
+            panel.allowedContentTypes = [type]
+            panel.nameFieldStringValue = "Archive." + plan.format.rawValue
+        }
         if let source = plan.sources.first {
             var parent = source.url
             for _ in source.path.split(separator: "/") { parent.deleteLastPathComponent() }
@@ -209,7 +232,7 @@ final class Workspace {
             return try await worker.perform { try BrowserIndex(plan.write(to: url, password: password)) }
         }) { index in
             self.show(index)
-            self.result = url
+            self.result = index.zip.url
         }
     }
 
@@ -218,7 +241,7 @@ final class Workspace {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.directoryURL = zip.url.deletingLastPathComponent()
-        let stem = zip.url.deletingPathExtension().lastPathComponent
+        let stem = zip.extractionName
         let name = ["", ".", ".."].contains(stem) ? "Archive" : stem
         panel.message = tr("将在所选位置新建「\(name)」文件夹。", "Creates a new folder named “\(name)” here.")
         panel.prompt = tr("解压", "Extract")

@@ -31,20 +31,27 @@ private final class SevenFiles {
 
     init(_ open: @escaping (Int) throws -> Int32) { self.open = open }
 
-    func perform(_ operation: (SevenFile, UnsafeMutableRawPointer) -> Bool) throws {
-        let callback: SevenFile = { context, index in
-            let files = Unmanaged<SevenFiles>.fromOpaque(context!).takeUnretainedValue()
-            do {
-                try Task.checkCancellation()
-                return try files.open(Int(index))
-            } catch {
-                files.failure = error
-                return -1
-            }
+    static let callback: SevenFile = { context, index in
+        let files = Unmanaged<SevenFiles>.fromOpaque(context!).takeUnretainedValue()
+        do {
+            try Task.checkCancellation()
+            return try files.open(Int(index))
+        } catch {
+            files.failure = error
+            return -1
         }
-        let success = operation(callback, Unmanaged.passUnretained(self).toOpaque())
+    }
+
+    var context: UnsafeMutableRawPointer { Unmanaged.passUnretained(self).toOpaque() }
+
+    func check() throws {
         try Task.checkCancellation()
         if let failure { throw failure }
+    }
+
+    func perform(_ operation: (SevenFile, UnsafeMutableRawPointer) -> Bool) throws {
+        let success = operation(Self.callback, context)
+        try check()
         guard success else { throw ZipError.invalid }
     }
 }
@@ -80,20 +87,50 @@ func writeSeven(_ files: [Source], to url: URL, password: ArchivePassword?, hide
     }
 }
 
+enum SevenInput {
+    case single(ArchiveInput), volumes(SevenVolumes)
+
+    func verify() throws {
+        switch self {
+        case .single(let file): try file.verify(file.info)
+        case .volumes(let group): try group.verify()
+        }
+    }
+}
+
 final class SevenReader {
     private let session: SevenSession
-    private let input: ArchiveInput
+    private let input: SevenInput
+    private let volumes: SevenFiles?
+    private let encrypted: Bool
     let members: [Member]
     let namesHidden: Bool
 
-    init(_ archive: NativeArchive, password: ArchivePassword) throws {
-        input = try archive.checkedInput()
+    init(_ input: SevenInput, password: ArchivePassword?) throws {
+        self.input = input
+        self.encrypted = password != nil
         session = try SevenSession(password: password)
         let handle = session.handle
-        let opened = sevenOpen(handle, input.file.fileDescriptor)
+        let opened: Bool
+        switch input {
+        case .single(let file):
+            volumes = nil
+            opened = sevenOpen(handle, file.file.fileDescriptor)
+        case .volumes(let group):
+            try group.verify()
+            let files = SevenFiles(group.descriptor)
+            volumes = files
+            let sizes = group.sizes
+            opened = sevenOpenVolumes(handle, sizes, UInt32(sizes.count), SevenFiles.callback, files.context)
+            try files.check()
+        }
         try Task.checkCancellation()
         namesHidden = sevenHidden(handle)
-        guard opened else { throw namesHidden ? ZipError.wrongPassword : ZipError.invalid }
+        if namesHidden && password == nil { throw ZipError.passwordRequired }
+        guard opened else {
+            if namesHidden { throw ZipError.wrongPassword }
+            throw volumes == nil ? ZipError.invalid : ZipError.volumeData
+        }
         let count = sevenCount(handle)
         guard count <= Paths.maxCount else { throw ZipError.limit }
         var catalog = ArchiveCatalog()
@@ -107,24 +144,30 @@ final class SevenReader {
             guard sevenItem(handle, index, &path, &size, &directory, &encrypted, &crc),
                   let path, let name = String(validatingCString: path) else { throw ZipError.invalid }
             guard size <= Paths.maxBytes else { throw ZipError.limit }
-            guard size == 0 || encrypted else { throw ZipError.encrypted }
+            if size > 0 && encrypted != self.encrypted {
+                throw encrypted ? ZipError.passwordRequired : ZipError.encrypted
+            }
             _ = try catalog.add(name, directory: directory, size: Int64(size), crc: crc)
         }
         members = catalog.members
-        try input.verify(input.info)
+        try input.verify()
     }
 
     func verify(all: Bool) throws {
         var indices = members.indices.filter { members[$0].size > 0 }.map(UInt32.init)
         if indices.isEmpty {
-            guard namesHidden else { throw ZipError.invalid }
+            guard namesHidden || !encrypted else { throw ZipError.invalid }
             return
         }
         if !all { indices = [indices[0]] }
         let success = sevenExtract(session.handle, indices, UInt32(indices.count), nil, nil)
         try Task.checkCancellation()
-        try input.verify(input.info)
-        guard success else { throw all || namesHidden ? ZipError.invalid : ZipError.wrongPassword }
+        try volumes?.check()
+        try input.verify()
+        guard success else {
+            if encrypted && !namesHidden { throw ZipError.wrongPassword }
+            throw volumes == nil ? ZipError.invalid : ZipError.volumeData
+        }
     }
 
     func extract(_ selection: Set<String>, into stage: Staging) throws {
@@ -148,7 +191,12 @@ final class SevenReader {
                 }
                 return fd
             }
-            try targets.perform { sevenExtract(session.handle, indices, UInt32(indices.count), $0, $1) }
+            do {
+                try targets.perform { sevenExtract(session.handle, indices, UInt32(indices.count), $0, $1) }
+            } catch {
+                try volumes?.check()
+                throw error
+            }
             for index in indices {
                 try Task.checkCancellation()
                 let member = members[Int(index)]
@@ -156,7 +204,7 @@ final class SevenReader {
                 guard try ArchiveInput(target).info.st_size == member.size else { throw ZipError.invalid }
             }
         }
-        try input.verify(input.info)
+        try input.verify()
         try Task.checkCancellation()
     }
 }

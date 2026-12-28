@@ -7,6 +7,40 @@ struct Composer: View {
     let save: (PackagePlan) -> Void
     @State private var search = ""
     @State private var scope: Bool?
+    @State private var split = false
+    @State private var presetMiB = 100
+    @State private var custom = "100"
+    @State private var unit = 1024
+
+    private var volumeSize: Int64? {
+        guard plan.format == .sevenZip && split else { return nil }
+        if presetMiB > 0 { return Int64(presetMiB) * 1024 * 1024 }
+        let scale = Int64(unit * 1024)
+        guard let value = Int64(custom), value > 0, value <= Paths.maxBytes / scale else { return 0 }
+        return value * scale
+    }
+
+    private var volumeOptions: some View {
+        HStack(spacing: 12) {
+            Toggle(tr("分卷", "Split into volumes"), isOn: $split)
+                .toggleStyle(ModaSwitchStyle()).accessibilityLabel(tr("分卷", "Split into volumes"))
+            if split {
+                Picker(tr("每卷容量", "Volume size"), selection: $presetMiB) {
+                    ForEach([10, 25, 100, 500, 1024], id: \.self) { size in
+                        Text("\(size) MiB").tag(size)
+                    }
+                    Text(tr("自定义", "Custom")).tag(0)
+                }.labelsHidden().frame(width: 110)
+                if presetMiB == 0 {
+                    TextField(tr("容量", "Size"), text: $custom).frame(width: 77)
+                    Picker(tr("单位", "Unit"), selection: $unit) {
+                        Text("KiB").tag(1)
+                        Text("MiB").tag(1024)
+                    }.labelsHidden().frame(width: 75)
+                }
+            }
+        }
+    }
 
     private func option(_ title: String, value: Binding<Bool>) -> some View {
         HStack {
@@ -97,6 +131,18 @@ struct Composer: View {
                         Spacer()
                     }.toggleStyle(ModaSwitchStyle())
                     Text(plan.protectionDescription).font(ModaTypography.caption).foregroundStyle(.secondary)
+                    if plan.format == .sevenZip {
+                        volumeOptions
+                        if split {
+                            if volumeSize == 0 {
+                                Text(ZipError.volumeSize.errorDescription ?? "").font(ModaTypography.caption).foregroundStyle(ModaTheme.warning)
+                            } else {
+                                Text(tr("整组保存到新文件夹，按 .7z.001、.7z.002 依次编号。",
+                                        "Volumes are saved together in a new folder as .7z.001, .7z.002, …"))
+                                    .font(ModaTypography.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 }.padding(.horizontal, 14).padding(.top, 10)
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
@@ -108,8 +154,12 @@ struct Composer: View {
                         }
                     }
                     Spacer()
-                    Button(plan.createTitle + "…", systemImage: plan.encrypt ? "lock.fill" : "doc.zipper") { save(plan) }
-                        .buttonStyle(ActionStyle(prominent: true)).disabled(files.isEmpty)
+                    Button(plan.createTitle + "…", systemImage: plan.encrypt ? "lock.fill" : "doc.zipper") {
+                        var output = plan
+                        output.volumeSize = volumeSize
+                        save(output)
+                    }
+                        .buttonStyle(ActionStyle(prominent: true)).disabled(files.isEmpty || volumeSize == 0)
                         .keyboardShortcut(.return, modifiers: .command)
                 }.padding(14)
             }

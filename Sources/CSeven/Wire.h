@@ -6,7 +6,7 @@
 
 // Private, synchronous socket pair. The helper only receives archive-relative
 // names and descriptors already opened and validated by the parent.
-enum Action { Start, Add, Write, Open, Item, Select, Extract, File, Result };
+enum Action { Start, Add, Write, Open, Item, Select, Extract, File, Result, AddVolume, Volume };
 typedef struct {
     enum Action action;
     bool success, directory, encrypted, hidden;

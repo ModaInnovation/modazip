@@ -13,6 +13,8 @@ struct Seven {
     pid_t pid;
     int channel;
     SevenCancel cancelled;
+    SevenFile volume;
+    void *volumeContext;
     Packet reply;
 };
 
@@ -26,10 +28,16 @@ static bool request(Seven *s, Packet *message, int fd, SevenFile file, void *con
         if (ready == 0 || (ready < 0 && errno == EINTR)) continue;
         if (ready < 0 || !receivePacket(s->channel, &s->reply, NULL)) return false;
         if (s->reply.action == Result) return s->reply.success;
-        if (s->reply.action != File || !file) return false;
-        int member = file(context, s->reply.index);
+        int member;
+        if (s->reply.action == Volume && s->volume) {
+            member = s->volume(s->volumeContext, s->reply.index);
+        } else if (s->reply.action == File && file) {
+            member = file(context, s->reply.index);
+        } else {
+            return false;
+        }
         if (member < 0) return false;
-        Packet response = {.action = File};
+        Packet response = {.action = s->reply.action};
         sent = transmit(s->channel, &response, member);
         close(member);
         if (!sent) return false;
@@ -102,6 +110,16 @@ bool sevenWrite(Seven *s, int fd, bool hideNames, SevenFile source, void *contex
 
 bool sevenOpen(Seven *s, int fd) {
     return request(s, &(Packet){.action = Open}, fd, NULL, NULL);
+}
+
+bool sevenOpenVolumes(Seven *s, const uint64_t *sizes, uint32_t count, SevenFile volume, void *context) {
+    s->volume = volume;
+    s->volumeContext = context;
+    for (uint32_t i = 0; i < count; i++) {
+        Packet add = {.action = AddVolume, .size = sizes[i]};
+        if (!request(s, &add, -1, NULL, NULL)) return false;
+    }
+    return sevenOpen(s, -1);
 }
 
 bool sevenHidden(Seven *s) { return s->reply.hidden; }
