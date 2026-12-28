@@ -184,16 +184,32 @@ final class Workspace {
         }
     }
 
-    func open(_ url: URL) {
+    private static func confirmGBK(_ url: URL) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = tr("使用简体中文（GBK）打开？", "Open with Chinese (GBK)?")
+        alert.informativeText = tr("自动识别时「\(url.lastPathComponent)」中的文件或文件夹出现重名。使用 GBK 可区分这些名称，打开后请核对路径。",
+                                   "Automatic detection found conflicting names in “\(url.lastPathComponent)”. GBK separates them. Check the paths after opening.")
+        alert.addButton(withTitle: tr("使用 GBK 打开", "Open with GBK"))
+        alert.addButton(withTitle: tr("取消", "Cancel")).keyEquivalent = "\u{1b}"
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    func open(_ url: URL, confirmGBK: @escaping @MainActor (URL) -> Bool = Workspace.confirmGBK) {
         run({ worker in
             let volumes = try await worker.perform { SevenVolumes.matches(url) ? try SevenVolumes(url) : nil }
             var password: ArchivePassword?
             while true {
                 try Task.checkCancellation()
                 do {
-                    return try await worker.perform { [password] in
-                        try BrowserIndex(ArchiveFile(url, password: password, volumes: volumes))
+                    let index = try await worker.perform { [password] in
+                        try BrowserIndex(ArchiveFile(url, password: password, volumes: volumes, offerGBK: true))
                     }
+                    if index.zip.nameEncoding == .gbk {
+                        try Task.checkCancellation()
+                        guard confirmGBK(url) else { throw CancellationError() }
+                        try await worker.perform { try index.zip.verifyZIPSource() }
+                    }
+                    return index
                 } catch let error as ZipError where error == .passwordRequired || error == .wrongPassword {
                     try Task.checkCancellation()
                     password?.clear()

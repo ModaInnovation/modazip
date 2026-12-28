@@ -4,7 +4,9 @@ Run `swift test` and `./build.sh` with Xcode 27 on macOS, then open `.build/moda
 
 Open a ZIP, 7z or RAR with ⌘O or drop it onto the window. Select a file in the list or search results and press Space for Quick Look. Use ↑ and ↓ to switch files and Space or Esc to close. Drag files or folders to Finder to copy them with paths relative to their common parent, or use ⌘Return to extract into a new folder with full archive paths.
 
-For plain ZIPs with unmarked non-ASCII names, **Name encoding** applies to the current document. Automatic tries UTF-8 first, recognizes likely Chinese names using macOS GB18030, and falls back to CP437. If names look wrong, choose Chinese (GBK) for older Simplified Chinese Windows archives, UTF-8 or CP437. Explicit UTF-8 flags and valid Unicode path fields always take priority. Changing encoding clears the selection and preview. If a name cannot be decoded safely, the previous listing stays active.
+For plain ZIPs with unmarked non-ASCII names, **Name encoding** applies to the current document. Automatic tries UTF-8 first, recognizes likely Chinese names using macOS GB18030, and falls back to CP437. If names look wrong, choose Chinese (GBK) for older Simplified Chinese Windows archives, UTF-8 or CP437. Explicit UTF-8 flags and valid Unicode path fields always take priority.
+
+If automatic detection maps different names to the same file or folder, modaZip offers to open with GBK when the entire directory passes validation with that encoding. Cancel keeps the current document. Changing encoding clears the selection and preview. If a name cannot be decoded safely, the previous listing stays active.
 
 Plain single-volume 7z and read-only RAR use macOS libarchive. Supported codecs depend on the OS version. Solid 7z and RAR5 may require decoding other entries even when extracting one file. Encrypted or split RAR, legacy solid RAR and RAR archives missing the end header are unsupported.
 

@@ -222,10 +222,12 @@ private final class MemberTable: NSTableView, NSTableViewDataSource, NSTableView
     }
 
     func closePreview() {
-        if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible {
-            panel.orderOut(nil)
-        }
         clearPreview()
+        if QLPreviewPanel.sharedPreviewPanelExists(), let panel = QLPreviewPanel.shared(), panel.isVisible {
+            // 从访达换包时，先让面板丢弃旧内容，再立即隐藏，避免旧预览抢走编码确认框的 Esc。
+            panel.reloadData()
+            panel.order(.out, relativeTo: 0)
+        }
     }
 
     private func clearPreview() {

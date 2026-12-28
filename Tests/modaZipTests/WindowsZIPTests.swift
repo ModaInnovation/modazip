@@ -13,6 +13,11 @@ private func scratch() throws -> URL {
 private func legacyZIP(_ url: URL, names: [[UInt8]?]) throws {
     let archive = try Archive(url: url, accessMode: .create)
     for (index, bytes) in names.enumerated() {
+        if let bytes, bytes.last == UInt8(ascii: "/") {
+            let name = String(repeating: "x", count: bytes.count - 1) + "/"
+            try archive.addEntry(with: name, type: .directory, uncompressedSize: Int64(0)) { _, _ in Data() }
+            continue
+        }
         let name = bytes.map { String(repeating: "x", count: $0.count) } ?? "漏.txt"
         let data = index == 1 ? Data() : Data([UInt8(index), 0, 255])
         try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(data.count)) { _, _ in data }
@@ -101,6 +106,123 @@ private let ambiguous: [UInt8] = [0xc2, 0xa9] + Array(".txt".utf8) // UTF-8 的 
     #expect(workspace.archive?.zip.nameEncoding == .automatic)
     #expect(workspace.issue == nil)
     #expect(workspace.archive?.zip.members.last?.path == "©.txt")
+}
+
+@MainActor @Test(arguments: [false, true])
+func windowsDistinctDirectoriesNeverShareExports(_ nested: Bool) async throws {
+    let base = try scratch()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let url = base.appendingPathComponent("siblings.zip")
+    let parent = nested ? "a/b/" : ""
+    // C3 A9 既是 UTF-8 的 é，也是 GBK 的「茅」。A8 A6 是 GBK 的 é。
+    let left = Array(parent.utf8) + [0xc3, 0xa9, 47]
+    let right = Array(parent.utf8) + [0xa8, 0xa6, 47]
+    var names = [left + Array("one.txt".utf8), right + Array("two.txt".utf8)]
+    if nested { names.insert(right, at: 0) }
+    try legacyZIP(url, names: names)
+    let original = try Data(contentsOf: url)
+    #expect(throws: ZipError.self) { try ArchiveFile(url) }
+
+    let workspace = Workspace()
+    var offered = false
+    workspace.open(url) { _ in
+        offered = true
+        return true
+    }
+    await workspace.job?.value
+    let index = try #require(workspace.archive)
+    #expect(offered && index.zip.nameEncoding == .gbk)
+    let all = base.appendingPathComponent("all")
+    try index.zip.extract(Set(index.rows.map(\.path)), to: all)
+    let expected = [(parent + "茅", "one.txt", nested ? Data() : Data([0, 0, 255])),
+                    (parent + "é", "two.txt", nested ? Data([2, 0, 255]) : Data())]
+    for (folder, leaf, bytes) in expected {
+        let row = try #require(index.rows.firstIndex { $0.directory && $0.path == folder })
+        let selected = base.appendingPathComponent(UUID().uuidString)
+        try index.zip.extract([folder], to: selected)
+        let drag = FileDrag(zip: index.zip, workspace: workspace, rows: index.rows, indexes: IndexSet(integer: row))
+        let provider = try #require(drag.provider(for: row))
+        let delegate = try #require(provider.delegate)
+        let name = delegate.filePromiseProvider(provider, fileNameForType: provider.fileType)
+        #expect(name == (folder as NSString).lastPathComponent)
+        let promised = base.appendingPathComponent(name)
+        let failure: Error? = await withCheckedContinuation { continuation in
+            delegate.filePromiseProvider(provider, writePromiseTo: promised) { continuation.resume(returning: $0) }
+        }
+        #expect(failure == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: selected.appendingPathComponent(parent).path) == [name])
+        for directory in [all.appendingPathComponent(folder), selected.appendingPathComponent(folder), promised] {
+            #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [leaf])
+            #expect(try Data(contentsOf: directory.appendingPathComponent(leaf)) == bytes)
+        }
+    }
+    #expect(try Data(contentsOf: url) == original)
+}
+
+@MainActor @Test func windowsFirstOpenOffersOnlyValidatedRecovery() async throws {
+    let base = try scratch()
+    defer { try? FileManager.default.removeItem(at: base) }
+    let previous = base.appendingPathComponent("original.zip")
+    try legacyZIP(previous, names: [ambiguous])
+    let workspace = Workspace()
+    workspace.open(previous)
+    await workspace.job?.value
+    let document = workspace.document
+    var closed = false
+    workspace.closePreview = { closed = true }
+    let url = base.appendingPathComponent("twin.zip")
+    let prefix: [UInt8] = [0xb1, 0xa8, 0xb8, 0xe6, 47, 0xc6]
+    let names = [prefix + [0xbd] + Array(".txt".utf8), prefix + [0xbc] + Array(".txt".utf8)]
+    try legacyZIP(url, names: names)
+    var offers = 0
+    workspace.open(url) { _ in
+        offers += 1
+        return false
+    }
+    await workspace.job?.value
+    #expect(offers == 1 && closed && workspace.issue == nil)
+    #expect(workspace.document == document && workspace.archive?.zip.url == previous)
+
+    let swapped = base.appendingPathComponent("swapped.zip")
+    try FileManager.default.copyItem(at: url, to: swapped)
+    workspace.open(swapped) { _ in
+        do {
+            try Data(contentsOf: previous).write(to: swapped, options: .atomic)
+        } catch {
+            Issue.record(error)
+        }
+        return true
+    }
+    await workspace.job?.value
+    #expect(workspace.issue == ZipError.changed.errorDescription)
+    #expect(workspace.document == document && workspace.archive?.zip.url == previous)
+
+    for extra in [names[0], Array("../outside".utf8)] {
+        let invalid = base.appendingPathComponent(UUID().uuidString + ".zip")
+        try legacyZIP(invalid, names: names + [extra])
+        workspace.open(invalid) { _ in
+            offers += 1
+            return true
+        }
+        await workspace.job?.value
+        #expect(offers == 1 && workspace.issue != nil)
+        #expect(workspace.document == document && workspace.archive?.zip.url == previous)
+    }
+    workspace.open(url) { _ in
+        offers += 1
+        return true
+    }
+    await workspace.job?.value
+    #expect(offers == 2 && workspace.document != document && workspace.issue == nil)
+    let paths = ["报告/平.txt", "报告/萍.txt"]
+    #expect(workspace.archive?.zip.members.map(\.path) == paths)
+    let recovered = workspace.document
+    closed = false
+    workspace.changeEncoding(.automatic)
+    await workspace.job?.value
+    #expect(closed && workspace.document != recovered && workspace.issue != nil)
+    #expect(workspace.archive?.zip.nameEncoding == .gbk)
+    #expect(workspace.archive?.zip.members.map(\.path) == paths)
 }
 
 @Test func windowsEncodingRechecksCollisionsUnsafeNamesAndCRC() throws {
