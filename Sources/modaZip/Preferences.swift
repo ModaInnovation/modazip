@@ -5,6 +5,13 @@ import ModaUpdate
 import SwiftUI
 
 enum ProductLinks {
+    static let repository = URL(string: "https://github.com/ModaInnovation/modazip")!
+    static let diagnostics = FeedbackConfig(
+        appName: "modaZip",
+        issueURL: repository.appending(path: "issues/new"),
+        supportEmail: FeedbackConfig.defaultSupportEmail
+    )
+
     private static let site = URL(string: "https://modainnovation.com")!
 
     static var website: URL { site.appending(path: tr("modazip/zh", "modazip")) }
@@ -22,7 +29,7 @@ enum SettingsPage {
         switch self {
         case .general: tr("通用", "General")
         case .updates: tr("更新", "Updates")
-        case .feedback: tr("诊断与反馈", "Diagnostics & Feedback")
+        case .feedback: tr("反馈", "Feedback")
         }
     }
 }
@@ -49,7 +56,7 @@ struct Preferences: View {
             .init(id: .general, title: SettingsPage.general.title, symbol: "gearshape"),
             .init(id: .updates, title: SettingsPage.updates.title, symbol: "arrow.triangle.2.circlepath",
                   group: .system, hasBadge: updates.hasPendingUpdate),
-            .init(id: .feedback, title: tr("反馈", "Feedback"), symbol: "bubble.left", group: .system),
+            .init(id: .feedback, title: SettingsPage.feedback.title, symbol: "bubble.left", group: .system),
         ], selection: $page, pageTitle: page.title) {
             switch page {
             case .general:
@@ -59,64 +66,21 @@ struct Preferences: View {
                     ModaLanguageRow()
                 }
             case .updates:
-                ModaUpdateView(productSuffix: "Zip", downloadsURL: ProductLinks.website)
+                ModaUpdateView(
+                    productSuffix: "Zip",
+                    repositoryURL: ProductLinks.repository,
+                    releasesURL: ProductLinks.repository.appending(path: "releases"),
+                    downloadsURL: ProductLinks.website
+                )
             case .feedback:
-                FeedbackSection()
+                ModaDiagnosticsSection(config: ProductLinks.diagnostics)
+                ModaSettingsSection(tr("官网", "Website")) {
+                    ModaSettingRow(tr("在线反馈", "Web Feedback"), "globe") {
+                        Link(tr("打开反馈页", "Open Feedback Page"), destination: ProductLinks.feedback)
+                    }
+                }
             }
         }
         .frame(minWidth: 720, idealWidth: 780, maxWidth: 860, minHeight: 480, idealHeight: 580)
-    }
-}
-
-// ModaDiagnosticsSection 固定显示 GitHub Issue 入口。私有仓库改用官网，诊断仍由 ModaKit 脱敏和导出。
-private struct FeedbackSection: View {
-    @State private var exporting = false
-    @State private var banner: (tone: ModaBannerTone, message: String)?
-
-    var body: some View {
-        ModaSettingsSection(tr("联系开发者", "Contact Support")) {
-            ModaSettingRow(tr("反馈问题或提出建议", "Report a problem or suggest a change"), "bubble.left") {
-                Link(tr("打开反馈页", "Send Feedback"), destination: ProductLinks.feedback)
-            }
-            ModaSettingsDivider(hasIcon: true)
-            ModaSettingRow(tr("发送邮件", "Email Support"), "envelope") {
-                Link(FeedbackConfig.defaultSupportEmail, destination: URL(string: "mailto:\(FeedbackConfig.defaultSupportEmail)")!)
-            }
-        }
-        ModaSettingsSection(tr("诊断信息", "Diagnostics")) {
-            ModaSettingRow(tr("环境信息", "System Information"), "info.circle") {
-                Button(tr("复制", "Copy")) {
-                    IssueReportBuilder.copyMarkdown(DiagnosticEnvironment.current().markdownSummary())
-                    banner = (.success, tr("已复制环境信息", "System information copied"))
-                }
-            }
-            ModaSettingsDivider(hasIcon: true)
-            ModaSettingRow(tr("诊断包", "Diagnostic Bundle"), "doc.zipper",
-                           detail: tr("导出到本机，检查后可随邮件发送。", "Review the exported files before attaching them to your email.")) {
-                Button(tr("导出…", "Export…"), action: exportBundle)
-                    .disabled(exporting)
-            }
-        }
-        .buttonStyle(ActionStyle())
-        if let banner {
-            ModaInlineBanner(tone: banner.tone, message: banner.message, onDismiss: { self.banner = nil })
-        }
-    }
-
-    private func exportBundle() {
-        exporting = true
-        banner = nil
-        Task {
-            defer { exporting = false }
-            switch await DiagnosticBundleExporter.presentSavePanelAsync(appName: "modaZip") {
-            case .success(.some):
-                banner = (.success, tr("已导出诊断包", "Diagnostic bundle exported"))
-            case .success(nil):
-                break
-            case .failure(let error):
-                let message = (error as? DiagnosticExportError)?.localizedDescription(in: .shared)
-                banner = (.error, message ?? error.localizedDescription)
-            }
-        }
     }
 }
