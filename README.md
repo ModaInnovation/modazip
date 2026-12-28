@@ -4,11 +4,17 @@ Run `swift test` and `./build.sh` with Xcode 27 on macOS, then open `.build/moda
 
 Open a ZIP, 7z or RAR with ⌘O or drop it onto the window. Select a file in the list or search results and press Space for Quick Look. Use ↑ and ↓ to switch files and Space or Esc to close. Drag files or folders to Finder to copy them with paths relative to their common parent, or use ⌘Return to extract into a new folder with full archive paths.
 
+For plain ZIPs with unmarked non-ASCII names, **Name encoding** applies to the current document. Automatic tries UTF-8 first, recognizes likely Chinese names using macOS GB18030, and falls back to CP437. If names look wrong, choose Chinese (GBK) for older Simplified Chinese Windows archives, UTF-8 or CP437. Explicit UTF-8 flags and valid Unicode path fields always take priority.
+
+If automatic detection maps different names to the same file or folder, modaZip offers to open with GBK when the entire directory passes validation with that encoding. Cancel keeps the current document. Changing encoding clears the selection and preview. If a name cannot be decoded safely, the previous listing stays active.
+
 Plain single-volume 7z and read-only RAR use macOS libarchive. Supported codecs depend on the OS version. Solid 7z and RAR5 may require decoding other entries even when extracting one file. Encrypted or split RAR, legacy solid RAR and RAR archives missing the end header are unsupported.
 
 modaZip checks every RAR5 file for a CRC32 field before listing the archive. A missing CRC32 blocks the entire archive, including when a file has only a BLAKE2sp hash. Directory entries may omit CRC32.
 
 Use ⌘N to review files and folders before creating a ZIP or 7z archive. Selecting files directly or ticking individual paths overrides the preset and Git rules. Switching presets clears manual choices.
+
+For Windows, create a ZIP with **Exclude → System files** enabled. ZIP names are marked as UTF-8. The filter skips .DS_Store, __MACOSX folders, recognized AppleDouble sidecars, Thumbs.db and desktop.ini. Other dotfiles, including ordinary files starting with `._`, follow the remaining rules. Review the Excluded list and tick any paths you want to keep.
 
 The default is an unencrypted ZIP. Turn on **Encrypt contents** independently of the developer preset and sensitive file selection. Enter and confirm a password (1–128 UTF-8 bytes, no NUL). File and folder names remain visible unless you choose 7z and turn on **Encrypt file names**. modaZip uses the password for the open archive and discards it on close or switch.
 

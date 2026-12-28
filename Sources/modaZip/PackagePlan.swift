@@ -22,17 +22,17 @@ enum Filter: CaseIterable {
         case .dependencies: tr("依赖", "Dependencies")
         case .builds: tr("构建产物", "Build output")
         case .history: tr("Git 历史", "Git history")
-        case .junk: tr("系统垃圾", "System files")
+        case .junk: tr("系统文件", "System files")
         case .ignored: ".gitignore"
         }
     }
 
-    func matches(_ part: String) -> Bool {
+    func matches(_ part: String, directory: Bool) -> Bool {
         switch self {
         case .dependencies: ["node_modules", "pods", "vendor", ".venv", "venv", ".yarn"].contains(part)
         case .builds: [".build", "build", "dist", "out", "target", "deriveddata", ".next"].contains(part)
         case .history: part == ".git"
-        case .junk: [".ds_store", "__macosx", "thumbs.db", "desktop.ini"].contains(part) || part.hasPrefix("._")
+        case .junk: directory ? part == "__macosx" : [".ds_store", "thumbs.db", "desktop.ini"].contains(part)
         case .ignored: false
         }
     }

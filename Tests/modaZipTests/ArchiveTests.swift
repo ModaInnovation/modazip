@@ -292,12 +292,19 @@ func systemZipPaths(_ tool: String) throws {
     }
 }
 
-@Test func unicodePathMetadataAndLegacyFallback() throws {
+@Test(arguments: [false, true])
+func unicodePathMetadataAndLegacyFallback(_ explicitParent: Bool) throws {
     try fixture { base, _ in
         let url = base.appendingPathComponent("names.zip")
         let archive = try Archive(url: url, accessMode: .create)
-        for name in ["x.txt", "other.txt"] {
-            try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(1)) { _, _ in Data([42]) }
+        let second = "资料/other.txt"
+        for name in ["x.txt", second] {
+            try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(1)) { _, _ in
+                Data([name == second ? 43 : 42])
+            }
+        }
+        if explicitParent {
+            try archive.addEntry(with: "资料/", type: .directory, uncompressedSize: Int64(0)) { _, _ in Data() }
         }
         // 第一项为 CP437 的 é.txt，在中央目录插入带原始文件名 CRC 的 Unicode 路径。
         var original = try Data(contentsOf: url)
@@ -320,12 +327,20 @@ func systemZipPaths(_ tool: String) throws {
         try write("资料/原名.txt", checksum: crc)
         let zip = try ArchiveFile(url)
         #expect(zip.members.first?.path == "资料/原名.txt")
+        #expect(try ArchiveFile(url, encoding: .gbk).members == zip.members)
+        #expect(zip.nameEncoding == nil)
+        let selected = base.appendingPathComponent("selected")
+        try zip.extract(["资料/原名.txt"], to: selected)
+        #expect(try Data(contentsOf: selected.appendingPathComponent("资料/原名.txt")) == Data([42]))
+        #expect(!FileManager.default.fileExists(atPath: selected.appendingPathComponent(second).path))
         let output = base.appendingPathComponent("output")
-        try zip.extract(["资料/原名.txt"], to: output)
+        #expect(BrowserIndex(zip).rows.filter(\.directory).map(\.path) == ["资料"])
+        try zip.extract(["资料"], to: output)
         #expect(try Data(contentsOf: output.appendingPathComponent("资料/原名.txt")) == Data([42]))
+        #expect(try Data(contentsOf: output.appendingPathComponent(second)) == Data([43]))
         try write("ignored.txt", checksum: crc ^ 1)
         #expect(try ArchiveFile(url).members.first?.path == "é.txt")
-        for unsafe in ["../escape", "OTHER.txt"] {
+        for unsafe in ["../escape", "资料/OTHER.txt"] {
             try write(unsafe, checksum: crc)
             #expect(throws: ZipError.self) { try ArchiveFile(url) }
         }

@@ -22,6 +22,55 @@ struct Source: Identifiable, Sendable {
         return exact.contains(name) || prefixes.contains(where: name.hasPrefix) || suffixes.contains(where: name.hasSuffix)
     }
 
+    // “._” 也可以是用户文件名。只读取有限的 AppleDouble 头部和条目表，无法确认时保留。
+    private static func isAppleDouble(_ url: URL, info: stat) -> Bool {
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_size >= 38,
+              let input = try? ArchiveInput(url, followParents: false),
+              let header = try? input.bytes(at: 0, count: min(Int(info.st_size), 26 + 64 * 12)),
+              (try? input.verify(info)) != nil,
+              header.dword(0).byteSwapped == 0x00051607,
+              [0x00010000, 0x00020000].contains(header.dword(4).byteSwapped) else { return false }
+        let count = Int(UInt16(header.word(24)).byteSwapped)
+        let end = 26 + count * 12
+        guard count > 0, end <= header.count else { return false }
+        var ids = Set<UInt32>()
+        for index in stride(from: 26, to: end, by: 12) {
+            let id = header.dword(index).byteSwapped
+            let offset = Int64(header.dword(index + 4).byteSwapped)
+            let length = Int64(header.dword(index + 8).byteSwapped)
+            guard id > 1, ids.insert(id).inserted, offset >= end, offset + length <= info.st_size else { return false }
+        }
+        return true
+    }
+
+    // FileManager 在 macOS 上枚举时会跳过 “._” 文件，连普通用户文件也无法出现在清单中。
+    private static func children(of folder: URL) throws -> [String] {
+        let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard fd >= 0 else { throw ZipError.changed }
+        guard let directory = fdopendir(fd) else {
+            close(fd)
+            throw ZipError.changed
+        }
+        defer { closedir(directory) }
+        var names = [String]()
+        while true {
+            try Task.checkCancellation()
+            errno = 0
+            guard let entry = readdir(directory) else {
+                guard errno == 0 else { throw ZipError.changed }
+                return names
+            }
+            let length = Int(entry.pointee.d_namlen)
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) {
+                String(validating: $0.prefix(length), as: UTF8.self)
+            }
+            guard let name else { throw ZipError.changed }
+            if name == "." || name == ".." { continue }
+            guard names.count < Paths.maxCount else { throw ZipError.limit }
+            names.append(name)
+        }
+    }
+
     static func scan(_ roots: [URL]) throws -> [Source] {
         var paths = Paths()
         var files = [Source]()
@@ -38,13 +87,15 @@ struct Source: Identifiable, Sendable {
                 try paths.add(path, directory: folder)
                 let name = url.lastPathComponent.lowercased()
                 let sensitive = sensitive || isSensitive(name)
-                let filters = inherited.union(Filter.allCases.filter { $0.matches(name) })
+                var filters = inherited.union(Filter.allCases.filter { $0.matches(name, directory: folder) })
+                if name.hasPrefix("._"), isAppleDouble(url, info: info) { filters.insert(.junk) }
                 if folder {
                     let staging = Staging.isDirectoryName(url.lastPathComponent)
-                    let children = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+                    let children = try children(of: url)
                     for child in children {
-                        if staging && child.lastPathComponent == Staging.payload { continue }
-                        try visit(child, path: path + "/" + child.lastPathComponent, inherited: filters, sensitive: sensitive)
+                        if staging && child == Staging.payload { continue }
+                        try visit(url.appendingPathComponent(child, isDirectory: false), path: path + "/" + child,
+                                  inherited: filters, sensitive: sensitive)
                     }
                     if staging || !children.isEmpty { return }
                 }
@@ -108,7 +159,7 @@ struct Source: Identifiable, Sendable {
             if directory {
                 let scratch = archive.deletingLastPathComponent()
                 if scratch.deletingLastPathComponent().path == url.path,
-                   try FileManager.default.contentsOfDirectory(atPath: url.path) == [scratch.lastPathComponent] { return }
+                   try Self.children(of: url) == [scratch.lastPathComponent] { return }
             }
             guard metadata.st_size == current.st_size, metadata.st_ctimespec.tv_sec == current.st_ctimespec.tv_sec,
                   metadata.st_ctimespec.tv_nsec == current.st_ctimespec.tv_nsec else {

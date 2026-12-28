@@ -68,7 +68,18 @@ struct Browser: View {
                     Text(folder == "" ? tr("压缩包内容", "Archive contents") : folder ?? "")
                         .font(ModaTypography.sectionTitle).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    TextField(tr("搜索路径", "Search paths"), text: $search).frame(width: 210)
+                    if let encoding = index.zip.nameEncoding {
+                        Picker(tr("文件名编码", "Name encoding"),
+                               selection: Binding(get: { encoding }, set: workspace.changeEncoding)) {
+                            ForEach(ZIPNameEncoding.allCases, id: \.self) { choice in
+                                Text(choice.title).tag(choice)
+                            }
+                        }
+                        .pickerStyle(.menu).fixedSize()
+                        .help(tr("仅更改此 ZIP 中没有 Unicode 标记的文件名。",
+                                 "Applies only to names without Unicode metadata in this ZIP."))
+                    }
+                    TextField(tr("搜索路径", "Search paths"), text: $search).frame(minWidth: 125, maxWidth: 210)
                 }.padding(14)
                 MemberList(zip: index.zip, workspace: workspace, members: visible, selection: $selection)
                     .overlay {

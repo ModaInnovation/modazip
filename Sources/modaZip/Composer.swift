@@ -67,6 +67,11 @@ struct Composer: View {
                     option(filter.title, value: Binding(get: { plan.excluded.contains(filter) }, set: { exclude in
                         if exclude { plan.excluded.insert(filter) } else { plan.excluded.remove(filter) }
                     }))
+                    if filter == .junk && plan.format == .zip {
+                        Text(tr("发给 Windows 时，开启此项可排除 .DS_Store、__MACOSX 和 AppleDouble 附属文件。普通点文件按其他规则处理。",
+                                "For Windows, turn this on to skip .DS_Store, __MACOSX and AppleDouble metadata. Other dotfiles follow your rules."))
+                            .font(ModaTypography.caption).foregroundStyle(.secondary)
+                    }
                 }
                 Divider()
                 Text(tr("手动选择优先。切换预设会清除手动选择。", "Manual choices take priority and reset when you switch presets."))
@@ -80,6 +85,7 @@ struct Composer: View {
 
     private func reason(_ source: Source) -> String {
         if source.blocked { return tr("链接或特殊文件", "Link or special file") }
+        if source.sensitive && plan.choices[source.path] != nil { return tr("手选敏感文件", "Manual · Sensitive") }
         if source.sensitive { return tr("敏感文件", "Sensitive file") }
         if plan.choices[source.path] != nil { return tr("手动选择", "Manual") }
         return Filter.allCases.first { source.filters.contains($0) && plan.excluded.contains($0) }?.title
