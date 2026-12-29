@@ -51,7 +51,11 @@
             <key>CFBundleTypeName</key><string>Gzip</string>
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Default</string>
-            <key>LSItemContentTypes</key><array><string>org.gnu.gnu-zip-archive</string></array>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>org.gnu.gnu-zip-archive</string>
+                <string>org.gnu.gnu-zip-tar-archive</string>
+            </array>
         </dict>
     </array>
     <key>UTImportedTypeDeclarations</key>
