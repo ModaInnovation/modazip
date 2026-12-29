@@ -5,7 +5,7 @@ let package = Package(
     name: "modaZip",
     platforms: [.macOS(.v15)],
     dependencies: [
-        .package(url: "https://github.com/ModaInnovation/ModaKit.git", exact: "0.6.3"),
+        .package(url: "https://github.com/ModaInnovation/ModaKit.git", exact: "0.7.0"),
         .package(url: "https://github.com/weichsel/ZIPFoundation.git", exact: "0.9.21"),
         .package(url: "https://github.com/ZipArchive/ZipArchive.git", exact: "2.6.0"),
         // PLzmaSDK 1.6.2 uses compiler flags that require a revision pin in SwiftPM.
