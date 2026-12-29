@@ -3,7 +3,7 @@
   <h1>modaZip</h1>
   <p>
     <strong>Free, open-source BetterZip alternative for Mac</strong><br />
-    Preview files inside ZIP, 7z, and RAR archives with Quick Look, extract only what you need, edit ZIPs in place, and pack clean developer archives.
+    Preview files inside ZIP, 7z, RAR, and Gzip archives with Quick Look, extract only what you need, edit ZIPs in place, and pack clean developer archives.
   </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0" /></a>
@@ -33,7 +33,7 @@
 
 ---
 
-**modaZip** is a native Swift, SwiftUI, and AppKit archive manager for Apple silicon Macs. Open a ZIP, 7z, or RAR archive, search by path, press `Space` to inspect files with Quick Look, drag just the files you need to Finder, or edit ZIP archives in place with full verification before saving. Every operation runs locally on your Mac under the **Apache License 2.0**—no subscription, no account, and no telemetry.
+**modaZip** is a native Swift, SwiftUI, and AppKit archive manager for Apple silicon Macs. Open a ZIP, 7z, RAR, or Gzip archive, search by path, press `Space` to inspect files with Quick Look, drag just the files you need to Finder, or edit ZIP archives in place with full verification before saving. Every operation runs locally on your Mac under the **Apache License 2.0**—no subscription, no account, and no telemetry.
 
 ## Why modaZip
 
@@ -48,7 +48,8 @@ macOS Archive Utility unpacks an entire archive before you can see what is insid
 
 ### Browse, Quick Look & Selective Extract
 
-- **Instant archive inspection**: Open a ZIP, 7z, RAR, or any numbered `.7z.001` volume with `⌘O` or by dropping it onto the window. Browse by folder in the sidebar, sort by **Relative path** or **Size**, and filter live with **Search paths**.
+- To open archives by double-clicking them in Finder, go to **Settings → General → Default App for Archives**, click **Use modaZip** next to the format, and confirm if macOS asks.
+- Open a ZIP, 7z, RAR, Gzip, or any numbered `.7z.001` volume with `⌘O` or by dropping it onto the window. Browse by folder in the sidebar, sort by **Relative path** or **Size**, and filter live with **Search paths**.
 - **Native Quick Look (`Space`)**: Select any file in the list or search results and press `Space` to preview it. Use `↑` and `↓` to step through files while the Quick Look panel stays open, and press `Space` or `Esc` to close.
 - **Drag to Finder & full-path extraction**: Drag selected files or folders to Finder to export them with paths relative to their common parent, or press `⌘Return` to extract selected (or currently shown) items into a new folder with full archive paths. All selected data is verified before delivery.
 
@@ -88,6 +89,7 @@ Press `⌘N` (or drop files and folders onto the window) to inspect the **All / 
 | **ZIP** | Browse, Quick Look preview, selective extract, drag to Finder, create, edit in place (**Save** / **Save As**), WinZip AES-256 content encryption, `Automatic` / `GBK` / `UTF-8` / `CP437` name decoding. | Single volume only; filenames remain visible when encrypted. Encrypted ZIP supports single-volume AE-1/AE-2 with one password, UTF-8 paths, Store/Deflate, and ordinary directories (no mixed plaintext/encrypted entries, ZipCrypto, or split ZIPs). Editing rejects ZIP comments, extra data between records, and unsupported layouts such as ZIP64. |
 | **7z** | Browse, Quick Look preview, selective extract, drag to Finder, create (non-solid LZMA2), AES-256 content encryption, optional **Encrypt file names**, split numbered volumes (`.7z.001`, `.7z.002`, …; up to 4,096 parts). | Editing is available for ZIP only. Plain single-volume 7z uses macOS `libarchive` (supported codecs depend on macOS version); encrypted/split 7z reads and all 7z writes use the bundled `modaZipSeven` helper. Solid 7z may decode earlier entries when extracting one file. Content-only encryption requires at least one nonempty file (enable **Encrypt file names** for empty-only archives); every nonempty file requires the same password and a CRC32. Split creation needs temporary space for both the complete archive and split copy. |
 | **RAR** (RAR4 & RAR5) | Browse, Quick Look preview, selective extract, drag to Finder via macOS `libarchive` with header and checksum validation. | Read-only. Encrypted RAR, split/multi-volume RAR, legacy solid RAR (RAR4), RAR archives with redirections/links, and archives missing the end header are unsupported. Solid RAR5 may decode earlier entries when extracting one file. Every **RAR5** file entry must include a **CRC32** field; a missing CRC32 blocks the archive, including files that carry only a **BLAKE2sp** hash (directories may omit CRC32). |
+| **Gzip** | Preview, drag out, and extract `.gz` and `.gzip` files such as `export.json.gz`. | Read-only. Concatenated streams produce one file. Both `.tar.gz` and `.tgz` yield a `.tar` file. |
 
 **Global safety limits (all formats):**
 
@@ -123,11 +125,11 @@ Objective comparison of **modaZip** alongside **BetterZip**, **Keka**, and **mac
 | **Archive Browser & Quick Look** | Built-in folder tree, path search, and `Space` Quick Look preview | Built-in browser, preview sidebar, and Finder Quick Look extension | Focused on Dock/window compress & extract; no full macOS archive browser | None (extracts entire archive first) |
 | **Selective Extract & Drag to Finder** | Yes (drag files/folders to Finder or `⌘Return` selective extract) | Yes (selective extract and drag-and-drop) | Extracts whole archives on macOS | No (full extraction only) |
 | **In-Place Archive Editing** | Yes for ZIP (plain & AES-256) with **Changes only** review and verified atomic **Save** / **Save As** | Yes across multiple archive formats | No (extract and re-compress workflow) | No |
-| **Format Coverage & Encryption** | ZIP, 7z (read/write, AES-256, optional filename encryption, split volumes), RAR (read-only); strict 20,000-item / 2 GiB safety limits | 30+ formats (ZIP, 7z, RAR, TAR, DMG, ISO, etc.), AES-256, password manager, presets | Broad creation & extraction (7z, ZIP, TAR, GZIP, ZSTD, DMG, ISO, RAR extract, etc.), AES-256, volume splitting | ZIP, TAR, GZIP, CPIO, Apple Archive basics; no native 7z/RAR |
+| **Format Coverage & Encryption** | ZIP, 7z (read/write, AES-256, optional filename encryption, split volumes), RAR and Gzip (read-only); strict 20,000-item / 2 GiB safety limits | 30+ formats (ZIP, 7z, RAR, TAR, DMG, ISO, etc.), AES-256, password manager, presets | Broad creation & extraction (7z, ZIP, TAR, GZIP, ZSTD, DMG, ISO, RAR extract, etc.), AES-256, volume splitting | ZIP, TAR, GZIP, CPIO, Apple Archive basics; no native 7z/RAR |
 | **Developer & Windows Workflows** | Built-in `Share source` / `Back up project` presets, `.gitignore` & sensitive-name checks, Windows-clean ZIPs, automatic `GBK`/`GB18030` decoding | Custom presets, filter patterns, macOS Shortcuts & Automator actions | Exclude macOS resource forks (`.DS_Store` / `._*`) option | Standard Finder Compress only |
 | **Platform** | macOS 15 (Sequoia)+, Apple Silicon (native Swift/SwiftUI/AppKit) | macOS (Apple Silicon & Intel; version depends on release) | macOS (Apple Silicon & Intel) + iOS | Built into macOS |
 
-Need 30+ archive formats, editing for non-ZIP archives, a password manager, or Intel/older macOS support? **BetterZip** is built for that breadth. Want a fast drag-and-drop compressor/extractor supporting TAR, ZSTD, ISO, and older Macs? **Keka** covers that workflow well. Just need zero-install double-click unzipping for standard ZIPs? **macOS Archive Utility** is already built in. Want a free, Apache 2.0 native macOS app for inspecting ZIP/7z/RAR archives with Quick Look, editing ZIPs safely in place, handling legacy Windows Chinese ZIP names, and packing clean developer archives on Apple silicon Macs? **modaZip** is built for that workflow.
+Need 30+ archive formats, editing for non-ZIP archives, a password manager, or Intel/older macOS support? **BetterZip** is built for that breadth. Want a fast drag-and-drop compressor/extractor supporting TAR, ZSTD, ISO, and older Macs? **Keka** covers that workflow well. Just need zero-install double-click unzipping for standard ZIPs? **macOS Archive Utility** is already built in. Want a free, Apache 2.0 native macOS app for inspecting ZIP/7z/RAR/Gzip archives with Quick Look, editing ZIPs safely in place, handling legacy Windows Chinese ZIP names, and packing clean developer archives on Apple silicon Macs? **modaZip** is built for that workflow.
 
 ## Requirements & Installation
 

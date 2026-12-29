@@ -62,7 +62,7 @@ enum ZipError: LocalizedError, Equatable {
         case .volumeSize:
             tr("请输入整数，每卷容量为 1 KiB 至 2 GiB。", "Enter a whole number from 1 KiB to 2 GiB.")
         case .unsupported:
-            tr("暂不支持此格式，请选择 ZIP、7z、RAR 或 7z 分卷。", "Choose a ZIP, 7z, RAR or numbered 7z volume.")
+            tr("请选择 ZIP、7z、RAR、Gzip 或 7z 分卷。", "Choose a ZIP, 7z, RAR, Gzip or numbered 7z volume.")
         case .legacySolid:
             tr("暂不支持旧版固实 RAR，请使用 RAR5 或非固实包。", "Legacy solid RAR archives are unsupported. Use RAR5 or a non-solid archive.")
         case .missingRARChecksum:

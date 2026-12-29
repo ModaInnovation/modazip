@@ -1,4 +1,5 @@
 import ModaAppCore
+import ModaDesign
 import QuickLookUI
 import SwiftUI
 
@@ -10,6 +11,7 @@ struct MemberList: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scroll = NSScrollView()
+        scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         let table = MemberTable(zip: zip, workspace: workspace)
         scroll.documentView = table
@@ -46,7 +48,7 @@ private final class MemberTable: NSTableView, NSTableViewDataSource, NSTableView
         super.init(frame: .zero)
         allowsMultipleSelection = true
         allowsColumnReordering = false
-        usesAlternatingRowBackgroundColors = true
+        backgroundColor = ModaTheme.nsCard
         rowHeight = 26
         style = .inset
         let path = NSTableColumn(identifier: .init("path"))
