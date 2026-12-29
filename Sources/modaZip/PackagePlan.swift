@@ -5,11 +5,11 @@ import ZIPFoundation
 enum Preset: CaseIterable {
     case share, backup, full
 
-    var title: String {
+    func title(compact: Bool = false) -> String {
         switch self {
-        case .share: tr("源码分享", "Share source")
-        case .backup: tr("项目备份", "Back up project")
-        case .full: tr("完整归档", "Full archive")
+        case .share: tr("源码分享", compact ? "Share" : "Share source")
+        case .backup: tr("项目备份", compact ? "Backup" : "Back up project")
+        case .full: tr("完整归档", compact ? "Full" : "Full archive")
         }
     }
 }

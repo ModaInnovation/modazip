@@ -184,7 +184,7 @@ final class Workspace {
         panel.showsHiddenFiles = create
         if !create {
             panel.delegate = archiveFilter
-            panel.message = tr("打开 ZIP、7z、RAR 或任一 7z 分卷。", "Open a ZIP, 7z, RAR or any numbered 7z volume.")
+            panel.message = tr("打开 ZIP、7z、RAR、Gzip 或任一 7z 分卷。", "Open a ZIP, 7z, RAR, Gzip or any numbered 7z volume.")
         }
         panel.prompt = create ? tr("查看清单", "Review") : tr("打开", "Open")
         guard panel.runModal() == .OK, let url = panel.urls.first else { return }
@@ -371,8 +371,8 @@ private struct WorkspaceView: View {
                             .accessibilityHidden(true)
                         Text(tr("拖入压缩包或项目文件夹", "Drop an archive or project folder"))
                     } description: {
-                        Text(tr("浏览 ZIP、7z 和 RAR，或检查打包清单后创建 ZIP、7z。",
-                                "Browse ZIP, 7z and RAR archives or review files to create a ZIP or 7z archive."))
+                        Text(tr("浏览 ZIP、7z、RAR 和 Gzip，或检查打包清单后创建 ZIP、7z。",
+                                "Browse ZIP, 7z, RAR and Gzip archives or review files to create a ZIP or 7z archive."))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
@@ -381,7 +381,7 @@ private struct WorkspaceView: View {
             .id(model.document)
             .disabled(model.job != nil)
         }
-        .background(ModaTheme.canvas).tint(ModaTheme.accent)
+        .background(ModaTheme.canvas).tint(ModaTheme.accentFill)
         .background(WorkspaceWindow(model: model))
         .sheet(item: Bindable(model).editor) { session in
             ZIPEditor(session: session, workspace: model).interactiveDismissDisabled()

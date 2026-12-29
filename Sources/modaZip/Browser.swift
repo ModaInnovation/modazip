@@ -62,6 +62,8 @@ struct Browser: View {
                 }
             }
             .listStyle(.sidebar).frame(width: 200)
+            .scrollContentBackground(.hidden)
+            .background { ModaVisualEffectView(material: .sidebar).overlay(ModaTheme.sidebarTint) }
             Divider()
             VStack(spacing: 0) {
                 HStack {
@@ -69,17 +71,15 @@ struct Browser: View {
                         .font(ModaTypography.sectionTitle).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     if let encoding = index.zip.nameEncoding {
-                        Picker(tr("文件名编码", "Name encoding"),
-                               selection: Binding(get: { encoding }, set: workspace.changeEncoding)) {
-                            ForEach(ZIPNameEncoding.allCases, id: \.self) { choice in
-                                Text(choice.title).tag(choice)
-                            }
-                        }
-                        .pickerStyle(.menu).fixedSize()
+                        Text(tr("文件名编码", "Name encoding")).accessibilityHidden(true)
+                        ModaMenuPicker(tr("文件名编码", "Name encoding"),
+                                       selection: Binding(get: { encoding }, set: workspace.changeEncoding),
+                                       options: ZIPNameEncoding.allCases) { $0.title }
                         .help(tr("仅更改此 ZIP 中没有 Unicode 标记的文件名。",
                                  "Applies only to names without Unicode metadata in this ZIP."))
                     }
-                    TextField(tr("搜索路径", "Search paths"), text: $search).frame(minWidth: 125, maxWidth: 210)
+                    ModaSearchField(text: $search, placeholder: tr("搜索路径", "Search paths"))
+                        .frame(minWidth: 125, maxWidth: 210)
                 }.padding(14)
                 MemberList(zip: index.zip, workspace: workspace, members: visible, selection: $selection)
                     .overlay {

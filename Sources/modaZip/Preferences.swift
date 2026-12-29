@@ -50,6 +50,7 @@ struct UpdateCommand: View {
 struct Preferences: View {
     @Binding var page: SettingsPage
     @ObservedObject private var updates = UpdateCenter.shared
+    @State private var archiveDefaults = ArchiveDefaults()
 
     var body: some View {
         ModaSettingsContainer(productSuffix: "Zip", items: [
@@ -65,6 +66,7 @@ struct Preferences: View {
                     ModaSettingsDivider()
                     ModaLanguageRow()
                 }
+                ArchiveDefaultsSection(defaults: archiveDefaults)
             case .updates:
                 ModaUpdateView(
                     productSuffix: "Zip",

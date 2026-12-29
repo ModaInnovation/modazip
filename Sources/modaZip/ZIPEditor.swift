@@ -102,7 +102,7 @@ struct ZIPEditor: View {
                 Label(draft.zip.url.lastPathComponent, systemImage: draft.zip.password == nil ? "doc.zipper" : "lock.fill")
                     .font(ModaTypography.sectionTitle).lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Toggle(tr("仅看更改", "Changes only"), isOn: $changesOnly).toggleStyle(.checkbox)
+                ModaCheckbox(tr("仅看更改", "Changes only"), isOn: $changesOnly)
             }
             actions
             List(selection: $session.selection) {
@@ -117,7 +117,7 @@ struct ZIPEditor: View {
                         .lineLimit(1).truncationMode(.middle).help(item.path).tag(item.id)
                     }
                 }
-            }.listStyle(.inset).alternatingRowBackgrounds()
+            }.listStyle(.inset).scrollContentBackground(.hidden).background(ModaTheme.surfaceElevated)
             if let item = selected, item.changed {
                 VStack(alignment: .leading) {
                     if let path = item.original?.path {
@@ -145,7 +145,7 @@ struct ZIPEditor: View {
             }
         }
         .padding(18).frame(width: 740, height: 480).background(ModaTheme.canvas)
-        .tint(ModaTheme.accent)
+        .tint(ModaTheme.accentFill)
     }
 
     // 快捷键的闭包可能早于列表选中项更新。执行时再取目标，避免操作上一行。

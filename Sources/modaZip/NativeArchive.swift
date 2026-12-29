@@ -3,17 +3,21 @@ import Foundation
 import ZIPFoundation
 
 enum ArchiveFormat: String, CaseIterable {
-    case zip, sevenZip = "7z", rar
+    case zip, sevenZip = "7z", rar, gzip = "gz"
 
     static func isVolume(_ url: URL) -> Bool {
         let suffix = url.pathExtension.lowercased()
         if suffix.wholeMatch(of: /[rz][0-9]{2,3}/) != nil { return true }
-        return suffix.wholeMatch(of: /[0-9]{3,}/) != nil
-            && Self(rawValue: url.deletingPathExtension().pathExtension.lowercased()) != nil
+        guard suffix.wholeMatch(of: /[0-9]{3,}/) != nil,
+              let format = Self(rawValue: url.deletingPathExtension().pathExtension.lowercased()) else { return false }
+        return format != .gzip
     }
 
     static func shouldOpen(_ url: URL) -> Bool {
-        !url.hasDirectoryPath && (Self(rawValue: url.pathExtension.lowercased()) != nil || isVolume(url))
+        guard !url.hasDirectoryPath else { return false }
+        let suffix = url.pathExtension.lowercased()
+        // 访达也会把 Gzip 的别名和子类型交给同一个打开方式。
+        return Self(rawValue: suffix) != nil || suffix == "gzip" || suffix == "tgz" || isVolume(url)
     }
 }
 
@@ -64,7 +68,7 @@ struct ArchiveInput {
 }
 
 struct NativeArchive: Sendable {
-    private enum Kind { case sevenZip, rar4, rar5, aesZIP }
+    private enum Kind: Equatable { case sevenZip, rar4, rar5, aesZIP, gzip(Member) }
     private let kind: Kind
     private var url: URL
     private var original: stat
@@ -88,6 +92,13 @@ struct NativeArchive: Sendable {
             kind = .rar5
         } else if prefix.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0]) {
             kind = .rar4
+        } else if prefix.starts(with: [0x1f, 0x8b]) {
+            // 文件名来自用户选中的文件，忽略压缩流内可选的原始路径。
+            let stem = url.deletingPathExtension().lastPathComponent
+            let name = url.pathExtension.lowercased() == "tgz" ? stem + ".tar" : stem
+            var catalog = ArchiveCatalog()
+            let size = try input.readGzip { _ in }
+            kind = .gzip(try catalog.add(name, directory: false, size: size, crc: nil))
         } else if prefix.starts(with: [0x50, 0x4b]) || url.pathExtension.lowercased() == "zip" {
             guard let encrypted = try input.encryptedRecords() else { return nil }
             records = encrypted
@@ -117,11 +128,25 @@ struct NativeArchive: Sendable {
 
     func read(password: ArchivePassword? = nil, visit: MemberVisitor) throws -> [Member] {
         let input = try checkedInput()
-        let expected: RARIndex?
+        var expected: RARIndex?
+        let enableFormat: (OpaquePointer?) -> Int32
         switch kind {
-        case .sevenZip, .aesZIP: expected = nil
-        case .rar4: expected = try input.checkRAR4()
-        case .rar5: expected = try input.checkRAR5()
+        case .gzip(let member):
+            try visit(member) { consume in
+                guard try input.readGzip(consume) == member.size else { throw ZipError.changed }
+            }
+            try input.verify(original)
+            return [member]
+        case .sevenZip:
+            enableFormat = archive_read_support_format_7zip
+        case .aesZIP:
+            enableFormat = archive_read_support_format_zip_seekable
+        case .rar4:
+            expected = try input.checkRAR4()
+            enableFormat = archive_read_support_format_rar
+        case .rar5:
+            expected = try input.checkRAR5()
+            enableFormat = archive_read_support_format_rar5
         }
 
         // libarchive 按当前线程的字符集转换文件名。仅在本次同步读取期间使用 UTF-8。
@@ -132,13 +157,7 @@ struct NativeArchive: Sendable {
 
         guard let reader = archive_read_new() else { throw ZipError.invalid }
         defer { archive_read_free(reader) }
-        let support = switch kind {
-        case .sevenZip: archive_read_support_format_7zip(reader)
-        case .rar4: archive_read_support_format_rar(reader)
-        case .rar5: archive_read_support_format_rar5(reader)
-        case .aesZIP: archive_read_support_format_zip_seekable(reader)
-        }
-        guard support == ARCHIVE_OK else { throw ZipError.unsupported }
+        guard enableFormat(reader) == ARCHIVE_OK else { throw ZipError.unsupported }
         if usesAES {
             guard let password else { throw ZipError.passwordRequired }
             try check(archive_read_set_format_option(reader, "zip", "mac-ext", nil), reader)
