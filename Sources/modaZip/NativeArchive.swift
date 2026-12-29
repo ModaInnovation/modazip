@@ -3,21 +3,20 @@ import Foundation
 import ZIPFoundation
 
 enum ArchiveFormat: String, CaseIterable {
-    case zip, sevenZip = "7z", rar, gzip = "gz"
+    case zip, sevenZip = "7z", rar, gzip = "gz", tarGzip = "tgz"
 
     static func isVolume(_ url: URL) -> Bool {
         let suffix = url.pathExtension.lowercased()
         if suffix.wholeMatch(of: /[rz][0-9]{2,3}/) != nil { return true }
         guard suffix.wholeMatch(of: /[0-9]{3,}/) != nil,
               let format = Self(rawValue: url.deletingPathExtension().pathExtension.lowercased()) else { return false }
-        return format != .gzip
+        return format == .zip || format == .sevenZip || format == .rar
     }
 
     static func shouldOpen(_ url: URL) -> Bool {
         guard !url.hasDirectoryPath else { return false }
         let suffix = url.pathExtension.lowercased()
-        // 访达也会把 Gzip 的别名和子类型交给同一个打开方式。
-        return Self(rawValue: suffix) != nil || suffix == "gzip" || suffix == "tgz" || isVolume(url)
+        return Self(rawValue: suffix) != nil || suffix == "gzip" || isVolume(url)
     }
 }
 

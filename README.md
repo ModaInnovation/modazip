@@ -48,7 +48,7 @@ macOS Archive Utility unpacks an entire archive before you can see what is insid
 
 ### Browse, Quick Look & Selective Extract
 
-- To open archives by double-clicking them in Finder, go to **Settings → General → Default App for Archives**, click **Use modaZip** next to the format, and confirm if macOS asks.
+- In **Settings → General → Default App for Archives**, check the extensions you want or choose **Select All**, then click **Use modaZip** once. Confirm each change if macOS asks. Any extensions that still need attention stay selected for retry.
 - Open a ZIP, 7z, RAR, Gzip, or any numbered `.7z.001` volume with `⌘O` or by dropping it onto the window. Browse by folder in the sidebar, sort by **Relative path** or **Size**, and filter live with **Search paths**.
 - **Native Quick Look (`Space`)**: Select any file in the list or search results and press `Space` to preview it. Use `↑` and `↓` to step through files while the Quick Look panel stays open, and press `Space` or `Esc` to close.
 - **Drag to Finder & full-path extraction**: Drag selected files or folders to Finder to export them with paths relative to their common parent, or press `⌘Return` to extract selected (or currently shown) items into a new folder with full archive paths. All selected data is verified before delivery.
