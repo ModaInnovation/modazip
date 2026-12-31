@@ -114,13 +114,16 @@ struct NativeArchive: Sendable {
                     kind = .gzip(try catalog.add(name, directory: false, size: size, crc: nil))
                 }
             }
-        } else if prefix.starts(with: [0x50, 0x4b]) || url.pathExtension.lowercased() == "zip" {
-            guard let encrypted = try input.encryptedRecords() else { return nil }
-            records = encrypted
-            kind = .aesZIP
         } else if url.pathExtension.lowercased() == "tar" {
             guard input.info.st_size >= Int64(TarHeader.blockSize) else { throw ZipError.invalid }
             kind = .tar
+        } else if prefix.starts(with: [0x50, 0x4b, 0x03, 0x04])
+            || prefix.starts(with: [0x50, 0x4b, 0x05, 0x06])
+            || prefix.starts(with: [0x50, 0x4b, 0x07, 0x08])
+            || url.pathExtension.lowercased() == "zip" {
+            guard let encrypted = try input.encryptedRecords() else { return nil }
+            records = encrypted
+            kind = .aesZIP
         } else if input.info.st_size >= Int64(TarHeader.blockSize),
                   let header = try? input.bytes(at: 0, count: TarHeader.blockSize),
                   TarHeader.hasUstarMagicAndValidChecksum(header) {

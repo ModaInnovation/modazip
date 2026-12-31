@@ -269,26 +269,11 @@ final class TarReader {
         return try reader.parse(visit: visit)
     }
 
-    private func nextAvailable() throws -> Data? {
-        switch source {
-        case .raw(let input, let limit):
-            let remaining = input.info.st_size - offset
-            if remaining <= 0 { return nil }
-            let count = min(64 * 1024, Int(remaining))
-            guard Int64(count) <= limit - offset else { throw ZipError.limit }
-            let chunk = try input.bytes(at: offset, count: count)
-            offset += Int64(chunk.count)
-            return chunk
-        case .gzip(let gzip):
-            if pendingOffset < pending.count {
-                let chunk = Data(pending[pendingOffset...])
-                pending.removeAll(keepingCapacity: false)
-                pendingOffset = 0
-                return chunk
-            }
-            let chunk = try gzip.nextChunk()
-            return chunk.isEmpty ? nil : chunk
-        }
+    private func ensurePending(_ gzip: GzipReader) throws -> Bool {
+        if pendingOffset < pending.endIndex { return true }
+        pending = try gzip.nextChunk()
+        pendingOffset = pending.startIndex
+        return !pending.isEmpty
     }
 
     private func readExact(_ count: Int) throws -> Data? {
@@ -302,22 +287,17 @@ final class TarReader {
             let data = try input.bytes(at: offset, count: count)
             offset += Int64(count)
             return data
-        case .gzip:
+        case .gzip(let gzip):
             var result = Data()
             result.reserveCapacity(count)
             while result.count < count {
-                guard let chunk = try nextAvailable() else {
+                guard try ensurePending(gzip) else {
                     if result.isEmpty { return nil }
                     throw ZipError.invalid
                 }
-                let needed = count - result.count
-                if chunk.count <= needed {
-                    result.append(chunk)
-                } else {
-                    result.append(chunk.prefix(needed))
-                    pending = chunk
-                    pendingOffset = chunk.startIndex + needed
-                }
+                let take = min(count - result.count, pending.endIndex - pendingOffset)
+                result.append(pending[pendingOffset..<(pendingOffset + take)])
+                pendingOffset += take
             }
             return result
         }
@@ -337,18 +317,12 @@ final class TarReader {
                 offset += step
                 try consume(chunk)
                 remaining -= step
-            case .gzip:
-                guard let chunk = try nextAvailable() else { throw ZipError.invalid }
-                if Int64(chunk.count) <= remaining {
-                    try consume(chunk)
-                    remaining -= Int64(chunk.count)
-                } else {
-                    let take = Int(remaining)
-                    try consume(chunk.prefix(take))
-                    pending = chunk
-                    pendingOffset = chunk.startIndex + take
-                    remaining = 0
-                }
+            case .gzip(let gzip):
+                guard try ensurePending(gzip) else { throw ZipError.invalid }
+                let take = Int(min(remaining, Int64(pending.endIndex - pendingOffset)))
+                try consume(Data(pending[pendingOffset..<(pendingOffset + take)]))
+                pendingOffset += take
+                remaining -= Int64(take)
             }
         }
     }
@@ -360,8 +334,15 @@ final class TarReader {
             guard count <= input.info.st_size - offset else { throw ZipError.invalid }
             guard count <= limit - offset else { throw ZipError.limit }
             offset += count
-        case .gzip:
-            try stream(count) { _ in }
+        case .gzip(let gzip):
+            var remaining = count
+            while remaining > 0 {
+                try Task.checkCancellation()
+                guard try ensurePending(gzip) else { throw ZipError.invalid }
+                let take = Int(min(remaining, Int64(pending.endIndex - pendingOffset)))
+                pendingOffset += take
+                remaining -= Int64(take)
+            }
         }
     }
 
@@ -384,10 +365,25 @@ final class TarReader {
     // are verified and trailing non-zero smuggled data or truncated trailers are rejected.
     private func verifyZeroTrailer() throws {
         var trailingBytes: Int64 = 0
-        while let chunk = try nextAvailable() {
-            try Task.checkCancellation()
-            guard Self.isAllZero(chunk) else { throw ZipError.invalid }
-            trailingBytes += Int64(chunk.count)
+        switch source {
+        case .raw(let input, let limit):
+            while offset < input.info.st_size {
+                try Task.checkCancellation()
+                let count = min(64 * 1024, Int(input.info.st_size - offset))
+                guard Int64(count) <= limit - offset else { throw ZipError.limit }
+                let chunk = try input.bytes(at: offset, count: count)
+                offset += Int64(chunk.count)
+                guard Self.isAllZero(chunk) else { throw ZipError.invalid }
+                trailingBytes += Int64(chunk.count)
+            }
+        case .gzip(let gzip):
+            while try ensurePending(gzip) {
+                try Task.checkCancellation()
+                let slice = pending[pendingOffset..<pending.endIndex]
+                guard Self.isAllZero(slice) else { throw ZipError.invalid }
+                trailingBytes += Int64(slice.count)
+                pendingOffset = pending.endIndex
+            }
         }
         guard trailingBytes >= Int64(TarHeader.blockSize),
               trailingBytes % Int64(TarHeader.blockSize) == 0 else {
@@ -515,6 +511,7 @@ final class TarReader {
                 directory = false
             }
 
+            guard !rawPath.isEmpty else { throw ZipError.unsafePath(rawPath) }
             var normalized = rawPath
             while normalized.hasPrefix("./") { normalized.removeFirst(2) }
             if directory && (normalized.isEmpty || normalized == ".") {
@@ -578,9 +575,9 @@ private func paxRecord(key: String, value: String) -> Data {
     return Data("\(length)\(suffix)".utf8)
 }
 
-private func makeUstarHeader(name: String, prefix: String, mode: UInt64, size: Int64,
-                             mtime: UInt64, typeflag: UInt8) throws -> Data {
-    guard size >= 0, UInt64(size) <= 0o7_777_777_777 else { throw ZipError.limit }
+func makeUstarHeader(name: String, prefix: String, mode: UInt64, size: Int64,
+                     mtime: UInt64, typeflag: UInt8) throws -> Data {
+    guard size >= 0, UInt64(size) <= 0o77_777_777_777 else { throw ZipError.limit }
     var block = Data(count: TarHeader.blockSize)
     let nameBytes = Array(name.utf8)
     let prefixBytes = Array(prefix.utf8)

@@ -433,6 +433,12 @@ private func base256Size(_ value: UInt64) -> Data {
             tar.append(tarTrailer())
             try assertRejected(tar, label: "duplicate-root")
         }
+        do {
+            var tar = Data()
+            tarAppend(&tar, header: tarHeader(name: "", typeflag: UInt8(ascii: "5")))
+            tar.append(tarTrailer())
+            try assertRejected(tar, label: "empty-dir-name")
+        }
 
         // Renamed malicious .tar.gz disguised as .gz must still be rejected as unsafe tar.
         var evil = Data()
@@ -569,4 +575,73 @@ private func base256Size(_ value: UInt64) -> Data {
         try handle.close()
         #expect(throws: ZipError.limit) { try ArchiveFile(bombURL) }
     }
+}
+
+@Test func tarStartingWithPKOpensAsTarNotZIP() throws {
+    try withTempDir { dir in
+        let payload = Data("pk-prefixed-content\n".utf8)
+        let synthetic: [(file: String, entry: String, magic: String)] = [
+            ("ustar-pk.tar", "PK_readme.txt", "ustar\0"),
+            ("gnu-pk.tar", "PKGBUILD", "ustar  \0"),
+            ("noext-pk", "PKI/cert.pem", "ustar\0"),
+        ]
+        for item in synthetic {
+            var tar = Data()
+            tarAppend(&tar, header: tarHeader(name: item.entry, size: Int64(payload.count), magic: item.magic), payload: payload)
+            tar.append(tarTrailer())
+            let url = dir.appendingPathComponent(item.file)
+            try tar.write(to: url)
+            let archive = try ArchiveFile(url)
+            #expect(archive.members.map(\.path) == [item.entry])
+            let out = dir.appendingPathComponent("out-\(item.file)")
+            try archive.extract([item.entry], to: out)
+            #expect(try Data(contentsOf: out.appendingPathComponent(item.entry)) == payload)
+        }
+
+        let src = dir.appendingPathComponent("src")
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: false)
+        try payload.write(to: src.appendingPathComponent("PK_readme.txt"))
+        for format in ["ustar", "gnutar"] {
+            let outTar = dir.appendingPathComponent("sys-\(format).tar")
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/tar")
+            proc.arguments = ["--format=\(format)", "-cf", outTar.path, "-C", src.path, "PK_readme.txt"]
+            try proc.run()
+            proc.waitUntilExit()
+            try #require(proc.terminationStatus == 0)
+            let archive = try ArchiveFile(outTar)
+            #expect(archive.members.map(\.path) == ["PK_readme.txt"])
+            let out = dir.appendingPathComponent("sys-out-\(format)")
+            try archive.extract(["PK_readme.txt"], to: out)
+            #expect(try Data(contentsOf: out.appendingPathComponent("PK_readme.txt")) == payload)
+        }
+    }
+}
+
+@Test func ustarHeaderAcceptsSizesUpToTwoGiBAndEightGiBMinusOne() throws {
+    let validSizes: [Int64] = [1 << 30, Paths.maxBytes, Int64(0o77_777_777_777)]
+    for size in validSizes {
+        let header = try makeUstarHeader(name: "large.bin", prefix: "", mode: 0o600, size: size,
+                                         mtime: 1_700_000_000, typeflag: UInt8(ascii: "0"))
+        #expect(TarHeader.hasUstarMagicAndValidChecksum(header))
+        #expect(try TarHeader.parseSize(header[124..<136], maxBytes: Int64.max) == size)
+    }
+    for invalidSize: Int64 in [-1, Int64(0o77_777_777_777) + 1] {
+        #expect(throws: ZipError.limit) {
+            try makeUstarHeader(name: "large.bin", prefix: "", mode: 0o600, size: invalidSize,
+                                mtime: 1_700_000_000, typeflag: UInt8(ascii: "0"))
+        }
+    }
+}
+
+@Test func tarGzipSaveFilenameNormalization() {
+    #expect(TarGzipSaveDelegate.normalize("release") == "release.tar.gz")
+    #expect(TarGzipSaveDelegate.normalize("release.tar") == "release.tar.gz")
+    #expect(TarGzipSaveDelegate.normalize("release.gz") == "release.tar.gz")
+    #expect(TarGzipSaveDelegate.normalize("release.gzip") == "release.tar.gz")
+    #expect(TarGzipSaveDelegate.normalize("release.tar.gz") == "release.tar.gz")
+    #expect(TarGzipSaveDelegate.normalize("release.TAR.GZ") == "release.TAR.GZ")
+    #expect(TarGzipSaveDelegate.normalize("release.tgz") == "release.tgz")
+    #expect(TarGzipSaveDelegate.normalize("release.TGZ") == "release.TGZ")
+    #expect(TarGzipSaveDelegate.normalize("") == "")
 }

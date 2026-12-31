@@ -74,6 +74,31 @@ private final class ArchiveFilter: NSObject, NSOpenSavePanelDelegate {
     }
 }
 
+@MainActor
+final class TarGzipSaveDelegate: NSObject, NSOpenSavePanelDelegate {
+    nonisolated static func normalize(_ filename: String) -> String {
+        guard !filename.isEmpty, filename != ".", filename != ".." else { return filename }
+        let lower = filename.lowercased()
+        if lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tgz") || lower.hasSuffix(".tar.gzip") {
+            return filename
+        }
+        if lower.hasSuffix(".tar") {
+            return filename + ".gz"
+        }
+        if lower.hasSuffix(".gz"), filename.count > 3 {
+            return String(filename.dropLast(3)) + ".tar.gz"
+        }
+        if lower.hasSuffix(".gzip"), filename.count > 5 {
+            return String(filename.dropLast(5)) + ".tar.gz"
+        }
+        return filename + ".tar.gz"
+    }
+
+    func panel(_ sender: Any, userEnteredFilename filename: String, confirmed okFlag: Bool) -> String? {
+        okFlag ? Self.normalize(filename) : filename
+    }
+}
+
 actor FileWorker {
     func perform<T: Sendable>(_ operation: @Sendable () throws -> T) rethrows -> T { try operation() }
 }
@@ -82,6 +107,7 @@ actor FileWorker {
 final class Workspace {
     let worker = FileWorker()
     private let archiveFilter = ArchiveFilter()
+    private let tarGzipSaveDelegate = TarGzipSaveDelegate()
     @ObservationIgnored private var browserTasks = [UUID: Task<Void, Never>]()
     @ObservationIgnored var closePreview: (() -> Void)?
     var exporting = false
@@ -277,7 +303,7 @@ final class Workspace {
             panel.message = tr("将在新文件夹内保存同名分卷，例如 Archive/Archive.7z.001。",
                                "Saves the volumes in a new folder, for example Archive/Archive.7z.001.")
         } else if plan.format == .tarGzip {
-            panel.allowedContentTypes = [ArchiveFormat.gzip.contentType, ArchiveFormat.tarGzip.contentType]
+            panel.delegate = tarGzipSaveDelegate
             panel.nameFieldStringValue = "Archive.tar.gz"
         } else {
             guard let type = UTType(filenameExtension: plan.format.rawValue) else { return report(ZipError.unsupported) }
