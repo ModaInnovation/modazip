@@ -3,7 +3,14 @@ import Foundation
 import ZIPFoundation
 
 enum ArchiveFormat: String, CaseIterable {
-    case zip, sevenZip = "7z", rar, gzip = "gz", tarGzip = "tgz"
+    case zip, sevenZip = "7z", rar, tar, gzip = "gz", tarGzip = "tgz"
+
+    static func isTarGzipName(_ url: URL) -> Bool {
+        let suffix = url.pathExtension.lowercased()
+        if suffix == "tgz" { return true }
+        return (suffix == "gz" || suffix == "gzip")
+            && url.deletingPathExtension().pathExtension.lowercased() == "tar"
+    }
 
     static func isVolume(_ url: URL) -> Bool {
         let suffix = url.pathExtension.lowercased()
@@ -67,7 +74,7 @@ struct ArchiveInput {
 }
 
 struct NativeArchive: Sendable {
-    private enum Kind: Equatable { case sevenZip, rar4, rar5, aesZIP, gzip(Member) }
+    private enum Kind: Equatable { case sevenZip, rar4, rar5, aesZIP, tar, tarGzip, gzip(Member) }
     private let kind: Kind
     private var url: URL
     private var original: stat
@@ -92,16 +99,35 @@ struct NativeArchive: Sendable {
         } else if prefix.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0]) {
             kind = .rar4
         } else if prefix.starts(with: [0x1f, 0x8b]) {
-            // 文件名来自用户选中的文件，忽略压缩流内可选的原始路径。
-            let stem = url.deletingPathExtension().lastPathComponent
-            let name = url.pathExtension.lowercased() == "tgz" ? stem + ".tar" : stem
-            var catalog = ArchiveCatalog()
-            let size = try input.readGzip { _ in }
-            kind = .gzip(try catalog.add(name, directory: false, size: size, crc: nil))
-        } else if prefix.starts(with: [0x50, 0x4b]) || url.pathExtension.lowercased() == "zip" {
+            if ArchiveFormat.isTarGzipName(url) {
+                kind = .tarGzip
+            } else {
+                let gzip = try GzipReader(input: input)
+                let peek = try gzip.readUpTo(TarHeader.blockSize)
+                if TarHeader.hasUstarMagicAndValidChecksum(peek) {
+                    kind = .tarGzip
+                } else {
+                    // 文件名来自用户选中的文件，忽略压缩流内可选的原始路径。
+                    let name = url.deletingPathExtension().lastPathComponent
+                    var catalog = ArchiveCatalog()
+                    let size = try gzip.drain { _ in }
+                    kind = .gzip(try catalog.add(name, directory: false, size: size, crc: nil))
+                }
+            }
+        } else if url.pathExtension.lowercased() == "tar" {
+            guard input.info.st_size >= Int64(TarHeader.blockSize) else { throw ZipError.invalid }
+            kind = .tar
+        } else if prefix.starts(with: [0x50, 0x4b, 0x03, 0x04])
+            || prefix.starts(with: [0x50, 0x4b, 0x05, 0x06])
+            || prefix.starts(with: [0x50, 0x4b, 0x07, 0x08])
+            || url.pathExtension.lowercased() == "zip" {
             guard let encrypted = try input.encryptedRecords() else { return nil }
             records = encrypted
             kind = .aesZIP
+        } else if input.info.st_size >= Int64(TarHeader.blockSize),
+                  let header = try? input.bytes(at: 0, count: TarHeader.blockSize),
+                  TarHeader.hasUstarMagicAndValidChecksum(header) {
+            kind = .tar
         } else {
             throw ZipError.unsupported
         }
@@ -130,6 +156,14 @@ struct NativeArchive: Sendable {
         var expected: RARIndex?
         let enableFormat: (OpaquePointer?) -> Int32
         switch kind {
+        case .tar:
+            let members = try TarReader.read(input: input, compressed: false, visit: visit)
+            try input.verify(original)
+            return members
+        case .tarGzip:
+            let members = try TarReader.read(input: input, compressed: true, visit: visit)
+            try input.verify(original)
+            return members
         case .gzip(let member):
             try visit(member) { consume in
                 guard try input.readGzip(consume) == member.size else { throw ZipError.changed }

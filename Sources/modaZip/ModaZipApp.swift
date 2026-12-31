@@ -74,6 +74,31 @@ private final class ArchiveFilter: NSObject, NSOpenSavePanelDelegate {
     }
 }
 
+@MainActor
+final class TarGzipSaveDelegate: NSObject, NSOpenSavePanelDelegate {
+    nonisolated static func normalize(_ filename: String) -> String {
+        guard !filename.isEmpty, filename != ".", filename != ".." else { return filename }
+        let lower = filename.lowercased()
+        if lower.hasSuffix(".tar.gz") || lower.hasSuffix(".tgz") || lower.hasSuffix(".tar.gzip") {
+            return filename
+        }
+        if lower.hasSuffix(".tar") {
+            return filename + ".gz"
+        }
+        if lower.hasSuffix(".gz"), filename.count > 3 {
+            return String(filename.dropLast(3)) + ".tar.gz"
+        }
+        if lower.hasSuffix(".gzip"), filename.count > 5 {
+            return String(filename.dropLast(5)) + ".tar.gz"
+        }
+        return filename + ".tar.gz"
+    }
+
+    func panel(_ sender: Any, userEnteredFilename filename: String, confirmed okFlag: Bool) -> String? {
+        okFlag ? Self.normalize(filename) : filename
+    }
+}
+
 actor FileWorker {
     func perform<T: Sendable>(_ operation: @Sendable () throws -> T) rethrows -> T { try operation() }
 }
@@ -82,6 +107,7 @@ actor FileWorker {
 final class Workspace {
     let worker = FileWorker()
     private let archiveFilter = ArchiveFilter()
+    private let tarGzipSaveDelegate = TarGzipSaveDelegate()
     @ObservationIgnored private var browserTasks = [UUID: Task<Void, Never>]()
     @ObservationIgnored var closePreview: (() -> Void)?
     var exporting = false
@@ -184,7 +210,7 @@ final class Workspace {
         panel.showsHiddenFiles = create
         if !create {
             panel.delegate = archiveFilter
-            panel.message = tr("打开 ZIP、7z、RAR、Gzip 或任一 7z 分卷。", "Open a ZIP, 7z, RAR, Gzip or any numbered 7z volume.")
+            panel.message = tr("打开 ZIP、7z、RAR、TAR、Gzip 或任一 7z 分卷。", "Open a ZIP, 7z, RAR, TAR, Gzip or any numbered 7z volume.")
         }
         panel.prompt = create ? tr("查看清单", "Review") : tr("打开", "Open")
         guard panel.runModal() == .OK, let url = panel.urls.first else { return }
@@ -276,6 +302,9 @@ final class Workspace {
             panel.nameFieldStringValue = "Archive"
             panel.message = tr("将在新文件夹内保存同名分卷，例如 Archive/Archive.7z.001。",
                                "Saves the volumes in a new folder, for example Archive/Archive.7z.001.")
+        } else if plan.format == .tarGzip {
+            panel.delegate = tarGzipSaveDelegate
+            panel.nameFieldStringValue = "Archive.tar.gz"
         } else {
             guard let type = UTType(filenameExtension: plan.format.rawValue) else { return report(ZipError.unsupported) }
             panel.allowedContentTypes = [type]
@@ -288,7 +317,7 @@ final class Workspace {
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         run({ worker in
-            let password = plan.encrypt ? try ArchivePassword.request(for: url, creating: plan) : nil
+            let password = plan.shouldEncrypt ? try ArchivePassword.request(for: url, creating: plan) : nil
             return try await worker.perform { try BrowserIndex(plan.write(to: url, password: password)) }
         }) { index in
             self.show(index)
@@ -371,8 +400,8 @@ private struct WorkspaceView: View {
                             .accessibilityHidden(true)
                         Text(tr("拖入压缩包或项目文件夹", "Drop an archive or project folder"))
                     } description: {
-                        Text(tr("浏览 ZIP、7z、RAR 和 Gzip，或检查打包清单后创建 ZIP、7z。",
-                                "Browse ZIP, 7z, RAR and Gzip archives or review files to create a ZIP or 7z archive."))
+                        Text(tr("浏览 ZIP、7z、RAR、TAR 和 Gzip，或检查打包清单后创建 ZIP、7z、tar.gz。",
+                                "Browse ZIP, 7z, RAR, TAR and Gzip archives or review files to create a ZIP, 7z or tar.gz archive."))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())

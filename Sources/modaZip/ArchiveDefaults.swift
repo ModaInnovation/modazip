@@ -9,14 +9,23 @@ extension ArchiveFormat {
         case .zip: .zip
         case .sevenZip: UTType(importedAs: "org.7-zip.7-zip-archive", conformingTo: .archive)
         case .rar: UTType(importedAs: "com.rarlab.rar-archive", conformingTo: .archive)
+        case .tar: UTType("public.tar-archive") ?? UTType(importedAs: "public.tar-archive", conformingTo: .archive)
         case .gzip: .gzip
         case .tarGzip: UTType(importedAs: "org.gnu.gnu-zip-tar-archive", conformingTo: .gzip)
         }
     }
 
+    var secondaryContentTypes: [UTType] {
+        self == .zip ? [UTType("com.pkware.zip-archive")].compactMap { $0 } : []
+    }
+
+    var declaredContentTypes: [UTType] {
+        [contentType] + secondaryContentTypes
+    }
+
     var suffixes: String {
         // macOS 对同一内容类型的后缀共用一个默认应用。
-        self == .gzip ? tr(".gz、.gzip", ".gz, .gzip") : "." + rawValue
+        self == .gzip ? tr(".gz、.gzip、.tar.gz", ".gz, .gzip, .tar.gz") : "." + rawValue
     }
 }
 
@@ -40,8 +49,12 @@ final class ArchiveDefaults {
         self.request = request
     }
 
+    private func matchesApplication(_ url: URL?) -> Bool {
+        url?.resolvingSymlinksInPath().path == application.resolvingSymlinksInPath().path
+    }
+
     func isDefault(_ format: ArchiveFormat) -> Bool {
-        handlers[format]?.resolvingSymlinksInPath().path == application.resolvingSymlinksInPath().path
+        matchesApplication(handlers[format])
     }
 
     var available: Set<ArchiveFormat> {
@@ -60,7 +73,13 @@ final class ArchiveDefaults {
 
     func refresh() {
         for format in ArchiveFormat.allCases {
-            handlers[format] = lookup(format.contentType)
+            let primary = lookup(format.contentType)
+            if matchesApplication(primary),
+               let fallback = format.secondaryContentTypes.compactMap(lookup).first(where: { !matchesApplication($0) }) {
+                handlers[format] = fallback
+            } else {
+                handlers[format] = primary
+            }
         }
         selected.formIntersection(available)
         failed.removeAll { !selected.contains($0) }
@@ -75,7 +94,16 @@ final class ArchiveDefaults {
         for format in ArchiveFormat.allCases where selected.contains(format) {
             guard !Task.isCancelled else { break }
             pending = format
-            try? await request(application, format.contentType)
+            if !matchesApplication(lookup(format.contentType)) {
+                try? await request(application, format.contentType)
+            }
+            if matchesApplication(lookup(format.contentType)) {
+                for extra in format.secondaryContentTypes {
+                    if let current = lookup(extra), !matchesApplication(current) {
+                        try? await request(application, extra)
+                    }
+                }
+            }
             refresh()
             if !isDefault(format) { failed.append(format) }
         }
