@@ -16,10 +16,36 @@ let package = Package(
         .target(name: "CZipWriter", dependencies: ["ZipArchive"]),
         .executableTarget(name: "modaZipSeven", dependencies: ["PLzmaSDK"]),
         .target(name: "CSeven"),
+        .target(
+            name: "ModaZipCore",
+            dependencies: [
+                "CArchive",
+                "ZIPFoundation",
+            ]
+        ),
+        .target(
+            name: "ModaZipQuickLookKit",
+            dependencies: ["ModaZipCore"],
+            swiftSettings: [.unsafeFlags(["-application-extension"])]
+        ),
+        .executableTarget(
+            name: "modaZipQuickLook",
+            dependencies: ["ModaZipQuickLookKit"],
+            swiftSettings: [.unsafeFlags(["-parse-as-library", "-application-extension"])],
+            linkerSettings: [
+                .linkedFramework("Foundation"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("Quartz"),
+                .linkedFramework("QuickLookUI"),
+                .linkedFramework("UniformTypeIdentifiers"),
+                .unsafeFlags(["-Xlinker", "-e", "-Xlinker", "_NSExtensionMain", "-Xlinker", "-application_extension"]),
+            ]
+        ),
         .executableTarget(
             name: "modaZip",
             dependencies: [
-                "CArchive",
+                "ModaZipCore",
                 "CZipWriter",
                 "CSeven",
                 "ZIPFoundation",
@@ -29,7 +55,10 @@ let package = Package(
                 .product(name: "ModaUpdate", package: "ModaKit"),
             ]
         ),
-        .testTarget(name: "modaZipTests", dependencies: ["modaZip", "ZIPFoundation"],
-                    resources: [.copy("Fixtures")]),
+        .testTarget(
+            name: "modaZipTests",
+            dependencies: ["modaZip", "ModaZipCore", "ModaZipQuickLookKit", "ZIPFoundation"],
+            resources: [.copy("Fixtures")]
+        ),
     ]
 )
