@@ -20,7 +20,7 @@ permissions:
 jobs:
   ci:
     if: github.ref_type != 'tag' && github.event_name != 'release'
-    uses: ModaInnovation/.github/.github/workflows/macos-ci.yml@3007776386777de278ef464d6ec704589088439d
+    uses: ModaInnovation/.github/.github/workflows/macos-ci.yml@4fcd0e153e0812273010fae064e0f1c91990fe65
     with:
       runs_on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && vars.MODA_MAC_RUNNER || 'xcode-27' }}
       developer_dir: /Applications/Xcode_27.3.0.app/Contents/Developer
@@ -29,14 +29,14 @@ jobs:
       compile_script: Scripts/compile.sh
       post_bundle_script: Scripts/bundle.sh
       expected_feed_url: https://modainnovation.com/modazip/releases/latest/download/appcast.xml
-      infra_ref: 3007776386777de278ef464d6ec704589088439d
+      infra_ref: 4fcd0e153e0812273010fae064e0f1c91990fe65
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository_id == '1513781711'
     permissions:
       contents: write
       actions: write
-    uses: ModaInnovation/.github/.github/workflows/macos-release.yml@3007776386777de278ef464d6ec704589088439d
+    uses: ModaInnovation/.github/.github/workflows/macos-release.yml@4fcd0e153e0812273010fae064e0f1c91990fe65
     with:
       runs_on: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && vars.MODA_MAC_RUNNER || 'xcode-27' }}
       developer_dir: /Applications/Xcode_27.3.0.app/Contents/Developer
@@ -54,7 +54,7 @@ jobs:
         ${{ github.ref_name == 'v0.1.0' && 'Browse ZIP, 7z and RAR archives, preview files and extract just what you need. Edit ZIPs and create encrypted ZIP or 7z archives, including split 7z volumes.
 
         浏览 ZIP、7z 和 RAR 压缩包，预览文件并按需解压。支持编辑 ZIP，创建加密 ZIP 或 7z 压缩包，以及 7z 分卷。' || '' }}
-      infra_ref: 3007776386777de278ef464d6ec704589088439d
+      infra_ref: 4fcd0e153e0812273010fae064e0f1c91990fe65
     secrets: inherit
 
   verify-downloads:
@@ -63,7 +63,7 @@ jobs:
     if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'release') }}
     permissions:
       contents: read
-    uses: ModaInnovation/.github/.github/workflows/macos-verify-distribution.yml@3007776386777de278ef464d6ec704589088439d
+    uses: ModaInnovation/.github/.github/workflows/macos-verify-distribution.yml@4fcd0e153e0812273010fae064e0f1c91990fe65
     with:
       extra_download_urls: 'https://modainnovation.com/modazip/download'
-      infra_ref: 3007776386777de278ef464d6ec704589088439d
+      infra_ref: 4fcd0e153e0812273010fae064e0f1c91990fe65

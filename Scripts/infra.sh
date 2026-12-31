@@ -1,6 +1,6 @@
 #!/bin/bash
 # build.sh 和 setup-signing.sh 共用同一份锁定版本的 macOS 脚本。
-infra_ref="${MODA_INFRA_REF:-3007776386777de278ef464d6ec704589088439d}"
+infra_ref="${MODA_INFRA_REF:-4fcd0e153e0812273010fae064e0f1c91990fe65}"
 infra_repo="${MODA_INFRA_REPO:-https://github.com/ModaInnovation/.github.git}"
 cache_key=$(printf '%s' "$infra_ref" | tr -c 'A-Za-z0-9._-' '_')
 cache_dir="$PWD/.build/moda-infra-${cache_key}"

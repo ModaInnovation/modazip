@@ -1,13 +1,12 @@
 import Foundation
-import ModaAppCore
 
-enum ZIPNameEncoding: CaseIterable, Sendable {
+public enum ZIPNameEncoding: CaseIterable, Sendable {
     case automatic, gbk, utf8, cp437
 
-    var title: String {
+    public func title(isChinese: Bool) -> String {
         switch self {
-        case .automatic: tr("自动", "Automatic")
-        case .gbk: tr("简体中文（GBK）", "Chinese (GBK)")
+        case .automatic: isChinese ? "自动" : "Automatic"
+        case .gbk: isChinese ? "简体中文（GBK）" : "Chinese (GBK)"
         case .utf8: "UTF-8"
         case .cp437: "CP437"
         }
@@ -19,7 +18,7 @@ enum ZIPNameEncoding: CaseIterable, Sendable {
         CFStringEncoding(CFStringEncodings.dosLatinUS.rawValue)))
 
     // 仅处理没有明确 Unicode 信息的名称。逐段判断，确保同一父目录在各条目里名称一致。
-    func decode(_ name: Data) throws -> String {
+    public func decode(_ name: Data) throws -> String {
         switch self {
         case .automatic:
             let parts = name.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)

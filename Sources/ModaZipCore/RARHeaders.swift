@@ -1,14 +1,16 @@
 import Foundation
 import ZIPFoundation
 
-struct RARIndex {
-    var checksums = [UInt32?]()
-    var solid = false
+public struct RARIndex: Sendable {
+    public var checksums = [UInt32?]()
+    public var solid = false
+
+    public init() {}
 }
 
 // 系统读取器可能把截断当成 EOF，部分版本也不报告 RAR5 加密记录。
 // 先按块边界检查到结束头，再与 libarchive 返回的成员数和实际输出 CRC 对照。
-extension ArchiveInput {
+public extension ArchiveInput {
     func checkRAR4() throws -> RARIndex {
         var offset: Int64 = 7
         var index = RARIndex()

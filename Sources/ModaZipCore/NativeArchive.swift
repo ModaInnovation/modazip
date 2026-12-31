@@ -2,17 +2,17 @@ import CArchive
 import Foundation
 import ZIPFoundation
 
-enum ArchiveFormat: String, CaseIterable {
+public enum ArchiveFormat: String, CaseIterable, Sendable {
     case zip, sevenZip = "7z", rar, tar, gzip = "gz", tarGzip = "tgz"
 
-    static func isTarGzipName(_ url: URL) -> Bool {
+    public static func isTarGzipName(_ url: URL) -> Bool {
         let suffix = url.pathExtension.lowercased()
         if suffix == "tgz" { return true }
         return (suffix == "gz" || suffix == "gzip")
             && url.deletingPathExtension().pathExtension.lowercased() == "tar"
     }
 
-    static func isVolume(_ url: URL) -> Bool {
+    public static func isVolume(_ url: URL) -> Bool {
         let suffix = url.pathExtension.lowercased()
         if suffix.wholeMatch(of: /[rz][0-9]{2,3}/) != nil { return true }
         guard suffix.wholeMatch(of: /[0-9]{3,}/) != nil,
@@ -20,19 +20,56 @@ enum ArchiveFormat: String, CaseIterable {
         return format == .zip || format == .sevenZip || format == .rar
     }
 
-    static func shouldOpen(_ url: URL) -> Bool {
+    public static func shouldOpen(_ url: URL) -> Bool {
         guard !url.hasDirectoryPath else { return false }
         let suffix = url.pathExtension.lowercased()
         return Self(rawValue: suffix) != nil || suffix == "gzip" || isVolume(url)
     }
+
+    public static func sniffFormat(url: URL, prefix: Data?) -> ArchiveFormat? {
+        if let prefix {
+            if prefix.starts(with: [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
+                return .sevenZip
+            }
+            if prefix.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1a, 7, 1, 0])
+                || prefix.starts(with: [0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0]) {
+                return .rar
+            }
+            if prefix.starts(with: [0x1f, 0x8b]) {
+                return isTarGzipName(url) ? .tarGzip : .gzip
+            }
+            if prefix.starts(with: [0x50, 0x4b, 0x03, 0x04])
+                || prefix.starts(with: [0x50, 0x4b, 0x05, 0x06])
+                || prefix.starts(with: [0x50, 0x4b, 0x07, 0x08]) {
+                return .zip
+            }
+        }
+        let suffix = url.pathExtension.lowercased()
+        switch suffix {
+        case "zip": return .zip
+        case "7z": return .sevenZip
+        case "rar": return .rar
+        case "tar": return .tar
+        case "tgz": return .tarGzip
+        case "gz", "gzip": return isTarGzipName(url) ? .tarGzip : .gzip
+        default:
+            if isVolume(url) {
+                let stem = url.deletingPathExtension().pathExtension.lowercased()
+                if stem == "7z" { return .sevenZip }
+                if stem == "rar" || suffix.wholeMatch(of: /r[0-9]{2,3}/) != nil { return .rar }
+                if stem == "zip" || suffix.wholeMatch(of: /z[0-9]{2,3}/) != nil { return .zip }
+            }
+            return nil
+        }
+    }
 }
 
 // pread 不改变 libarchive 使用的文件偏移。读取前后比对同一个描述符的身份和修改时间。
-struct ArchiveInput {
-    let file: FileHandle
-    let info: stat
+public struct ArchiveInput {
+    public let file: FileHandle
+    public let info: stat
 
-    init(_ url: URL, followParents: Bool = true) throws {
+    public init(_ url: URL, followParents: Bool = true) throws {
         let fd = open(url.path, O_NONBLOCK | O_RDONLY | (followParents ? O_NOFOLLOW : O_NOFOLLOW_ANY))
         guard fd >= 0 else { throw ZipError.changed }
         file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -42,7 +79,7 @@ struct ArchiveInput {
         info = current
     }
 
-    func bytes(at offset: Int64, count: Int) throws -> Data {
+    public func bytes(at offset: Int64, count: Int) throws -> Data {
         guard offset >= 0, count > 0, count <= info.st_size - offset else { throw ZipError.invalid }
         var data = Data(count: count)
         let length = data.withUnsafeMutableBytes { pread(file.fileDescriptor, $0.baseAddress, count, offset) }
@@ -52,18 +89,18 @@ struct ArchiveInput {
 
     // Finder 打开文件时会更新最近使用时间，原子发布也会改变 ctime。
     // 跨操作比较文件身份、大小与内容修改时间，内容仍需通过归档校验。
-    func verifyContent(_ original: stat) throws {
+    public func verifyContent(_ original: stat) throws {
         guard Self.sameContent(info, original) else { throw ZipError.changed }
     }
 
-    static func sameContent(_ info: stat, _ original: stat) -> Bool {
+    public static func sameContent(_ info: stat, _ original: stat) -> Bool {
         info.st_dev == original.st_dev && info.st_ino == original.st_ino &&
         info.st_size == original.st_size &&
         info.st_mtimespec.tv_sec == original.st_mtimespec.tv_sec &&
         info.st_mtimespec.tv_nsec == original.st_mtimespec.tv_nsec
     }
 
-    func verify(_ original: stat) throws {
+    public func verify(_ original: stat) throws {
         var current = stat()
         guard fstat(file.fileDescriptor, &current) == 0,
               current.st_dev == original.st_dev, current.st_ino == original.st_ino,
@@ -73,19 +110,30 @@ struct ArchiveInput {
     }
 }
 
-struct NativeArchive: Sendable {
+public struct NativeArchive: Sendable {
     private enum Kind: Equatable { case sevenZip, rar4, rar5, aesZIP, tar, tarGzip, gzip(Member) }
     private let kind: Kind
     private var url: URL
     private var original: stat
     private var records = [ZIPRecord]()
-    var usesAES: Bool { kind == .aesZIP }
-    var isSevenZip: Bool { kind == .sevenZip }
-    var passwordProbe: String? {
+    public var usesAES: Bool { kind == .aesZIP }
+    public var isSevenZip: Bool { kind == .sevenZip }
+    public var archiveSize: Int64 { original.st_size }
+    public var format: ArchiveFormat {
+        switch kind {
+        case .sevenZip: .sevenZip
+        case .rar4, .rar5: .rar
+        case .aesZIP: .zip
+        case .tar: .tar
+        case .tarGzip: .tarGzip
+        case .gzip: .gzip
+        }
+    }
+    public var passwordProbe: String? {
         records.lazy.filter { !$0.directory }.min { $0.size < $1.size }?.name
     }
 
-    init?(_ url: URL) throws {
+    public init?(_ url: URL, maxStreamBytes: Int64 = Paths.maxBytes) throws {
         let input = try ArchiveInput(url)
         let prefix = try input.bytes(at: 0, count: min(32, Int(input.info.st_size)))
         if prefix.starts(with: [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]) {
@@ -102,7 +150,7 @@ struct NativeArchive: Sendable {
             if ArchiveFormat.isTarGzipName(url) {
                 kind = .tarGzip
             } else {
-                let gzip = try GzipReader(input: input)
+                let gzip = try GzipReader(input: input, maxBytes: maxStreamBytes)
                 let peek = try gzip.readUpTo(TarHeader.blockSize)
                 if TarHeader.hasUstarMagicAndValidChecksum(peek) {
                     kind = .tarGzip
@@ -137,21 +185,22 @@ struct NativeArchive: Sendable {
     }
 
     // 同卷发布会改变 ctime。只接受刚刚验证过的同一个文件。
-    mutating func published(at destination: URL) throws {
+    public mutating func published(at destination: URL) throws {
         let current = try ArchiveInput(destination)
         try current.verifyContent(original)
         original = current.info
         url = destination
     }
 
-    func checkedInput() throws -> ArchiveInput {
+    public func checkedInput() throws -> ArchiveInput {
         try Task.checkCancellation()
         let input = try ArchiveInput(url)
         try input.verify(original)
         return input
     }
 
-    func read(password: ArchivePassword? = nil, visit: MemberVisitor) throws -> [Member] {
+    public func read(password: ArchivePassword? = nil, maxStreamBytes: Int64 = Paths.maxBytes,
+                     visit: MemberVisitor) throws -> [Member] {
         let input = try checkedInput()
         var expected: RARIndex?
         let enableFormat: (OpaquePointer?) -> Int32
@@ -161,12 +210,12 @@ struct NativeArchive: Sendable {
             try input.verify(original)
             return members
         case .tarGzip:
-            let members = try TarReader.read(input: input, compressed: true, visit: visit)
+            let members = try TarReader.read(input: input, compressed: true, maxBytes: maxStreamBytes, visit: visit)
             try input.verify(original)
             return members
         case .gzip(let member):
             try visit(member) { consume in
-                guard try input.readGzip(consume) == member.size else { throw ZipError.changed }
+                guard try input.readGzip(maxBytes: maxStreamBytes, consume) == member.size else { throw ZipError.changed }
             }
             try input.verify(original)
             return [member]
@@ -198,6 +247,7 @@ struct NativeArchive: Sendable {
         }
         try check(archive_read_open_fd(reader, input.file.fileDescriptor, 65536), reader)
         var catalog = ArchiveCatalog()
+        var decodedStreamBytes: Int64 = 0
         while true {
             try Task.checkCancellation()
             var entry: OpaquePointer?
@@ -237,7 +287,9 @@ struct NativeArchive: Sendable {
             }
             // 固实 RAR5 跳过条目也要解码。分块推进，让大文件中途可以响应取消。
             if expected?.solid == true && !consumed && !directory {
+                guard member.size <= maxStreamBytes - decodedStreamBytes else { throw ZipError.limit }
                 try readData(reader, member: member) { _ in }
+                decodedStreamBytes += member.size
             }
         }
         try Task.checkCancellation()
