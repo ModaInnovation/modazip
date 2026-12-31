@@ -39,8 +39,14 @@ enum Filter: CaseIterable {
 }
 
 enum OutputFormat: String, Sendable {
-    case zip, sevenZip = "7z"
-    var title: String { self == .zip ? "ZIP" : "7z" }
+    case zip, sevenZip = "7z", tarGzip = "tar.gz"
+    var title: String {
+        switch self {
+        case .zip: "ZIP"
+        case .sevenZip: "7z"
+        case .tarGzip: "tar.gz"
+        }
+    }
 }
 
 struct PackagePlan: Sendable {
@@ -52,7 +58,9 @@ struct PackagePlan: Sendable {
     var split: Bool { format == .sevenZip && volumeSize != nil }
     var encrypt = false
     var hideNames = false
-    var encryptNames: Bool { format == .sevenZip && encrypt && hideNames }
+    var supportsEncryption: Bool { format != .tarGzip }
+    var shouldEncrypt: Bool { supportsEncryption && encrypt }
+    var encryptNames: Bool { format == .sevenZip && shouldEncrypt && hideNames }
     var excluded = Set(Filter.allCases)
     var choices = [String: Bool]()
 
@@ -83,7 +91,11 @@ struct PackagePlan: Sendable {
     var createTitle: String { tr("创建 \(format.title)", "Create \(format.title)") }
 
     var protectionDescription: String {
-        if !encrypt { return tr("文件内容未加密。", "File contents are unencrypted.") }
+        if !supportsEncryption {
+            return tr("tar.gz 不支持加密，文件内容将以明文压缩。",
+                      "tar.gz does not support encryption. File contents are compressed unencrypted.")
+        }
+        if !shouldEncrypt { return tr("文件内容未加密。", "File contents are unencrypted.") }
         if encryptNames {
             return tr("使用 AES-256 加密，查看文件名和目录名需要密码。",
                       "AES-256 protects contents. A password is required to see file and folder names.")
@@ -95,7 +107,9 @@ struct PackagePlan: Sendable {
     func write(to destination: URL, password: ArchivePassword? = nil) throws -> ArchiveFile {
         let files = included
         guard !files.isEmpty else { throw ZipError.invalid }
-        guard encrypt == (password != nil) else { throw ZipError.passwordRequired }
+        guard shouldEncrypt == (password != nil) else {
+            throw password == nil ? ZipError.passwordRequired : ZipError.unsupported
+        }
         var remaining = Paths.maxBytes
         for source in files {
             guard source.size <= remaining else { throw ZipError.limit }
@@ -118,6 +132,8 @@ struct PackagePlan: Sendable {
                     try SevenVolumes.split(stage.root, into: payload, destination: target, size: volumeSize)
                 }
                 scratch = nil
+            } else if format == .tarGzip {
+                try writeTarGzip(files, to: payload)
             } else if format == .sevenZip {
                 try writeSeven(files, to: payload, password: password, hideNames: encryptNames)
             } else if let password {
@@ -130,7 +146,7 @@ struct PackagePlan: Sendable {
                 }
             }
             if !split && chmod(payload.path, 0o600) != 0 { throw ZipError.destination }
-            let verified = try ArchiveFile(entry, password: password, verifyAll: encrypt || format == .sevenZip)
+            let verified = try ArchiveFile(entry, password: password, verifyAll: shouldEncrypt || format == .sevenZip || format == .tarGzip)
             let ordered = verified.members.sorted { $0.path < $1.path }
             guard verified.namesHidden == encryptNames, ordered.count == files.count,
                   zip(ordered, files.sorted { $0.path < $1.path }).allSatisfy({

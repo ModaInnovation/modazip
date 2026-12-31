@@ -48,6 +48,12 @@
             <key>LSItemContentTypes</key><array><string>com.rarlab.rar-archive</string></array>
         </dict>
         <dict>
+            <key>CFBundleTypeName</key><string>TAR</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Default</string>
+            <key>LSItemContentTypes</key><array><string>public.tar-archive</string></array>
+        </dict>
+        <dict>
             <key>CFBundleTypeName</key><string>Gzip</string>
             <key>CFBundleTypeRole</key><string>Viewer</string>
             <key>LSHandlerRank</key><string>Default</string>

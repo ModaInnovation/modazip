@@ -136,13 +136,15 @@ struct Composer: View {
                         HStack {
                             Text(tr("格式", "Format")).accessibilityHidden(true)
                             ModaSegmentedPicker(tr("格式", "Format"), selection: $plan.format,
-                                                options: [.zip, .sevenZip]) { $0.title }
+                                                options: [.zip, .sevenZip, .tarGzip]) { $0.title }
                         }
-                        Toggle(tr("加密内容", "Encrypt contents"), isOn: $plan.encrypt)
-                            .accessibilityLabel(tr("加密内容", "Encrypt contents"))
-                        if plan.format == .sevenZip && plan.encrypt {
-                            Toggle(tr("加密文件名", "Encrypt file names"), isOn: $plan.hideNames)
-                                .accessibilityLabel(tr("加密文件名", "Encrypt file names"))
+                        if plan.supportsEncryption {
+                            Toggle(tr("加密内容", "Encrypt contents"), isOn: $plan.encrypt)
+                                .accessibilityLabel(tr("加密内容", "Encrypt contents"))
+                            if plan.format == .sevenZip && plan.encrypt {
+                                Toggle(tr("加密文件名", "Encrypt file names"), isOn: $plan.hideNames)
+                                    .accessibilityLabel(tr("加密文件名", "Encrypt file names"))
+                            }
                         }
                         Spacer()
                     }.toggleStyle(ModaSwitchStyle())
@@ -170,7 +172,7 @@ struct Composer: View {
                         }
                     }
                     Spacer()
-                    Button(plan.createTitle + "…", systemImage: plan.encrypt ? "lock.fill" : "doc.zipper") {
+                    Button(plan.createTitle + "…", systemImage: plan.shouldEncrypt ? "lock.fill" : "doc.zipper") {
                         var output = plan
                         output.volumeSize = volumeSize
                         save(output)

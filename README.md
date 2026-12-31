@@ -3,7 +3,7 @@
   <h1>modaZip</h1>
   <p>
     <strong>Free, open-source BetterZip alternative for Mac</strong><br />
-    Preview files inside ZIP, 7z, RAR, and Gzip archives with Quick Look, extract only what you need, edit ZIPs in place, and pack clean developer archives.
+    Preview files inside ZIP, 7z, RAR, TAR, and Gzip archives with Quick Look, extract only what you need, edit ZIPs in place, and pack clean developer archives.
   </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-blue.svg" alt="License: Apache 2.0" /></a>
@@ -33,7 +33,7 @@
 
 ---
 
-**modaZip** is a native Swift, SwiftUI, and AppKit archive manager for Apple silicon Macs. Open a ZIP, 7z, RAR, or Gzip archive, search by path, press `Space` to inspect files with Quick Look, drag just the files you need to Finder, or edit ZIP archives in place with full verification before saving. Every operation runs locally on your Mac under the **Apache License 2.0**—no subscription, no account, and no telemetry.
+**modaZip** is a native Swift, SwiftUI, and AppKit archive manager for Apple silicon Macs. Open a ZIP, 7z, RAR, TAR, `.tar.gz`, `.tgz`, or Gzip archive, search by path, press `Space` to inspect files with Quick Look, drag just the files you need to Finder, or edit ZIP archives in place with full verification before saving. Every operation runs locally on your Mac under the **Apache License 2.0**—no subscription, no account, and no telemetry.
 
 ## Why modaZip
 
@@ -49,7 +49,7 @@ macOS Archive Utility unpacks an entire archive before you can see what is insid
 ### Browse, Quick Look & Selective Extract
 
 - In **Settings → General → Default App for Archives**, check the extensions you want or choose **Select All**, then click **Use modaZip** once. Confirm each change if macOS asks. Any extensions that still need attention stay selected for retry.
-- Open a ZIP, 7z, RAR, Gzip, or any numbered `.7z.001` volume with `⌘O` or by dropping it onto the window. Browse by folder in the sidebar, sort by **Relative path** or **Size**, and filter live with **Search paths**.
+- Open a ZIP, 7z, RAR, TAR, `.tar.gz`, `.tgz`, Gzip, or any numbered `.7z.001` volume with `⌘O` or by dropping it onto the window. Browse by folder in the sidebar, sort by **Relative path** or **Size**, and filter live with **Search paths**.
 - **Native Quick Look (`Space`)**: Select any file in the list or search results and press `Space` to preview it. Use `↑` and `↓` to step through files while the Quick Look panel stays open, and press `Space` or `Esc` to close.
 - **Drag to Finder & full-path extraction**: Drag selected files or folders to Finder to export them with paths relative to their common parent, or press `⌘Return` to extract selected (or currently shown) items into a new folder with full archive paths. All selected data is verified before delivery.
 
@@ -61,7 +61,7 @@ macOS Archive Utility unpacks an entire archive before you can see what is insid
 
 ### Developer-Aware Archive Creation & Windows Sharing
 
-Press `⌘N` (or drop files and folders onto the window) to inspect the **All / Included / Excluded** manifest before creating a **ZIP** or **7z** archive:
+Press `⌘N` (or drop files and folders onto the window) to inspect the **All / Included / Excluded** manifest before creating a **ZIP**, **7z**, or **tar.gz** archive:
 
 - **Three built-in presets**:
   - **Share source** (default): Excludes **Dependencies** (`node_modules`, `Pods`, `vendor`, `.venv`, `venv`, `.yarn`), **Build output** (`.build`, `build`, `dist`, `out`, `target`, `DerivedData`, `.next`), **Git history** (`.git`), **System files**, **`.gitignore`** rules (evaluated via `/usr/bin/git` in an isolated configuration), and **sensitive files**.
@@ -89,7 +89,8 @@ Press `⌘N` (or drop files and folders onto the window) to inspect the **All / 
 | **ZIP** | Browse, Quick Look preview, selective extract, drag to Finder, create, edit in place (**Save** / **Save As**), WinZip AES-256 content encryption, `Automatic` / `GBK` / `UTF-8` / `CP437` name decoding. | Single volume only; filenames remain visible when encrypted. Encrypted ZIP supports single-volume AE-1/AE-2 with one password, UTF-8 paths, Store/Deflate, and ordinary directories (no mixed plaintext/encrypted entries, ZipCrypto, or split ZIPs). Editing rejects ZIP comments, extra data between records, and unsupported layouts such as ZIP64. |
 | **7z** | Browse, Quick Look preview, selective extract, drag to Finder, create (non-solid LZMA2), AES-256 content encryption, optional **Encrypt file names**, split numbered volumes (`.7z.001`, `.7z.002`, …; up to 4,096 parts). | Editing is available for ZIP only. Plain single-volume 7z uses macOS `libarchive` (supported codecs depend on macOS version); encrypted/split 7z reads and all 7z writes use the bundled `modaZipSeven` helper. Solid 7z may decode earlier entries when extracting one file. Content-only encryption requires at least one nonempty file (enable **Encrypt file names** for empty-only archives); every nonempty file requires the same password and a CRC32. Split creation needs temporary space for both the complete archive and split copy. |
 | **RAR** (RAR4 & RAR5) | Browse, Quick Look preview, selective extract, drag to Finder via macOS `libarchive` with header and checksum validation. | Read-only. Encrypted RAR, split/multi-volume RAR, legacy solid RAR (RAR4), RAR archives with redirections/links, and archives missing the end header are unsupported. Solid RAR5 may decode earlier entries when extracting one file. Every **RAR5** file entry must include a **CRC32** field; a missing CRC32 blocks the archive, including files that carry only a **BLAKE2sp** hash (directories may omit CRC32). |
-| **Gzip** | Preview, drag out, and extract `.gz` and `.gzip` files such as `export.json.gz`. | Read-only. Concatenated streams produce one file. Both `.tar.gz` and `.tgz` yield a `.tar` file. |
+| **TAR / `.tar.gz` / `.tgz`** | Direct one-step browse, Quick Look preview, drag to Finder, selective extraction, and `.tar.gz` creation with POSIX ustar, PAX (`x`/`g`) UTF-8/CJK and long paths, and GNU long names (`L`). | Read-only browsing/extraction (`.tar.gz` creation is unencrypted and respects developer exclusions). Symlinks, hard links, device nodes, FIFOs, sparse files, link paths, and unsafe paths are rejected. |
+| **Gzip** | Preview, drag out, and extract plain `.gz` and `.gzip` files such as `export.json.gz`. | Read-only. Concatenated streams produce one file. `.tar.gz` and `.tgz` open directly as TAR archives instead of extracting an intermediate `.tar`. |
 
 **Global safety limits (all formats):**
 

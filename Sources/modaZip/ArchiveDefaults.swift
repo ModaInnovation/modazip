@@ -9,6 +9,7 @@ extension ArchiveFormat {
         case .zip: .zip
         case .sevenZip: UTType(importedAs: "org.7-zip.7-zip-archive", conformingTo: .archive)
         case .rar: UTType(importedAs: "com.rarlab.rar-archive", conformingTo: .archive)
+        case .tar: UTType("public.tar-archive") ?? UTType(importedAs: "public.tar-archive", conformingTo: .archive)
         case .gzip: .gzip
         case .tarGzip: UTType(importedAs: "org.gnu.gnu-zip-tar-archive", conformingTo: .gzip)
         }
@@ -16,7 +17,7 @@ extension ArchiveFormat {
 
     var suffixes: String {
         // macOS 对同一内容类型的后缀共用一个默认应用。
-        self == .gzip ? tr(".gz、.gzip", ".gz, .gzip") : "." + rawValue
+        self == .gzip ? tr(".gz、.gzip、.tar.gz", ".gz, .gzip, .tar.gz") : "." + rawValue
     }
 }
 
